@@ -1,0 +1,24 @@
+* text=auto
+*.bat text eol=crlf
+*.sh text eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.ttf binary
+*.otf binary
+*.woff2 binary
+*.wasm binary
+*.traineddata binary
+*.bin binary
+*.onnx binary
+*.jar binary
+*.so binary
+*.pdf binary
+*.apk binary
+*.aab binary
+*.jks binary
+*.keystore binary

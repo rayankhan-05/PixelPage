@@ -3,7 +3,7 @@
 
 <head>
   <meta http-equiv="Content-Security-Policy"
-    content="default-src 'none'; script-src 'self' 'sha256-jobdz2dbyoUObAOqEtsd/s6mO+fVRD93aGNIcnmBCOc=' 'sha256-wXEd4IhdipwUPL0D87ZyDzj7Y8eWne+Ho74PxjZZHMs=' 'sha256-01XScI5KMfvLYZB9TcSRk2huL5r1SIV43Npslt1Vuso=' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob: data:; worker-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+    content="default-src 'none'; script-src 'self' 'sha256-jobdz2dbyoUObAOqEtsd/s6mO+fVRD93aGNIcnmBCOc=' 'sha256-U8r8/scXdcOsO3YbXuaNdyfiktFo5MruzymeQfYsogw=' 'sha256-01XScI5KMfvLYZB9TcSRk2huL5r1SIV43Npslt1Vuso=' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob: data:; worker-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
   <meta charset="utf-8">
   <meta name="viewport"
     content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -4923,61 +4923,113 @@
         const fg = hexRGB((refInfo && refInfo.fg) || '#111111');
         const bgTop = hexRGB((refInfo && refInfo.bg) || '#ffffff');
         const bgBot = hexRGB((refInfo && refInfo.bg2) || (refInfo && refInfo.bg) || '#ffffff');
-        const fgDist = Math.hypot(fg[0] - (bgTop[0] + bgBot[0]) * 0.5, fg[1] - (bgTop[1] + bgBot[1]) * 0.5, fg[2] - (bgTop[2] + bgBot[2]) * 0.5) || 80;
-        const mask = new Uint8Array(W * H);
-        const padX = Math.max(2, Math.min(6, Math.round(W * 0.04))), padY = Math.max(2, Math.min(5, Math.round(H * 0.08)));
-
-        // Estimate background & protect continuous table grid lines so borders stay crisp
-        const topRow = new Float32Array(W * 3), botRow = new Float32Array(W * 3);
-        let topDistSum = 0, botDistSum = 0;
         const bgMid = [(bgTop[0] + bgBot[0]) * 0.5, (bgTop[1] + bgBot[1]) * 0.5, (bgTop[2] + bgBot[2]) * 0.5];
-        for (let x = 0; x < W; x++) {
-          const i0 = x * 4, i1 = ((H - 1) * W + x) * 4;
-          topRow[x * 3] = sd[i0]; topRow[x * 3 + 1] = sd[i0 + 1]; topRow[x * 3 + 2] = sd[i0 + 2];
-          botRow[x * 3] = sd[i1]; botRow[x * 3 + 1] = sd[i1 + 1]; botRow[x * 3 + 2] = sd[i1 + 2];
-          topDistSum += Math.hypot(sd[i0] - bgTop[0], sd[i0 + 1] - bgTop[1], sd[i0 + 2] - bgTop[2]);
-          botDistSum += Math.hypot(sd[i1] - bgBot[0], sd[i1 + 1] - bgBot[1], sd[i1 + 2] - bgBot[2]);
+        const fgLum = 0.299 * fg[0] + 0.587 * fg[1] + 0.114 * fg[2];
+        const bgLum = 0.299 * bgMid[0] + 0.587 * bgMid[1] + 0.114 * bgMid[2];
+        const fgDist = Math.max(36, Math.hypot(fg[0] - bgMid[0], fg[1] - bgMid[1], fg[2] - bgMid[2]));
+        const darkOnLight = fgLum <= bgLum;
+        const mask = new Uint8Array(W * H);
+
+        // Compute luminance array & detect continuous straight horizontal/vertical border/grid lines so table rules stay intact
+        const lum = new Float32Array(W * H);
+        for (let i = 0; i < W * H; i++) {
+          const p = i * 4;
+          lum[i] = 0.299 * sd[p] + 0.587 * sd[p + 1] + 0.114 * sd[p + 2];
         }
-        const perimTrusted = (topDistSum / Math.max(1, W)) < 48 && (botDistSum / Math.max(1, W)) < 48;
-        const inkThr = Math.max(26, Math.min(56, fgDist * 0.30));
         const gridProtect = new Uint8Array(W * H);
-        const rHit = new Int32Array(H), cHit = new Int32Array(W);
         for (let y = 0; y < H; y++) {
+          const up = Math.max(0, y - 3), dn = Math.min(H - 1, y + 3);
+          let sum = 0;
+          for (let x = 0; x < W; x++) sum += lum[y * W + x];
+          const mean = sum / Math.max(1, W);
+          let cons = 0;
           for (let x = 0; x < W; x++) {
-            const p = (y * W + x) * 4;
-            if (Math.hypot(sd[p] - bgMid[0], sd[p + 1] - bgMid[1], sd[p + 2] - bgMid[2]) > inkThr * 0.85) {
-              rHit[y]++; cHit[x]++;
-            }
+            const lv = lum[y * W + x], nb = (lum[up * W + x] + lum[dn * W + x]) * 0.5;
+            if (Math.abs(lv - mean) < 22 && Math.abs(lv - nb) > 18) cons++;
+          }
+          if (cons >= Math.round(W * 0.85)) {
+            for (let x = 0; x < W; x++) gridProtect[y * W + x] = 1;
           }
         }
-        for (let y = 0; y < H; y++) {
-          let endL = false, endR = false;
-          for (let x = 0; x < padX; x++) { const p = (y * W + x) * 4; if (Math.hypot(sd[p] - bgMid[0], sd[p + 1] - bgMid[1], sd[p + 2] - bgMid[2]) > inkThr * 0.85) endL = true; }
-          for (let x = Math.max(0, W - padX); x < W; x++) { const p = (y * W + x) * 4; if (Math.hypot(sd[p] - bgMid[0], sd[p + 1] - bgMid[1], sd[p + 2] - bgMid[2]) > inkThr * 0.85) endR = true; }
-          if (endL && endR && rHit[y] >= Math.round(W * 0.88)) for (let x = 0; x < W; x++) gridProtect[y * W + x] = 1;
-        }
         for (let x = 0; x < W; x++) {
-          let endT = false, endB = false;
-          for (let y = 0; y < padY; y++) { const p = (y * W + x) * 4; if (Math.hypot(sd[p] - bgMid[0], sd[p + 1] - bgMid[1], sd[p + 2] - bgMid[2]) > inkThr * 0.85) endT = true; }
-          for (let y = Math.max(0, H - padY); y < H; y++) { const p = (y * W + x) * 4; if (Math.hypot(sd[p] - bgMid[0], sd[p + 1] - bgMid[1], sd[p + 2] - bgMid[2]) > inkThr * 0.85) endB = true; }
-          if (endT && endB && cHit[x] >= Math.round(H * 0.88)) for (let y = 0; y < H; y++) gridProtect[y * W + x] = 1;
+          const lf = Math.max(0, x - 3), rt = Math.min(W - 1, x + 3);
+          let sum = 0;
+          for (let y = 0; y < H; y++) sum += lum[y * W + x];
+          const mean = sum / Math.max(1, H);
+          let cons = 0;
+          for (let y = 0; y < H; y++) {
+            const lv = lum[y * W + x], nb = (lum[y * W + lf] + lum[y * W + rt]) * 0.5;
+            if (Math.abs(lv - mean) < 22 && Math.abs(lv - nb) > 18) cons++;
+          }
+          if (cons >= Math.round(H * 0.85)) {
+            for (let y = 0; y < H; y++) gridProtect[y * W + x] = 1;
+          }
         }
 
-        for (let y = padY; y < H - padY; y++) {
+        // Sample clean top/bottom perimeter excluding protected grid pixels
+        const topRow = new Float32Array(W * 3), botRow = new Float32Array(W * 3);
+        let topDistSum = 0, botDistSum = 0, topN = 0, botN = 0;
+        for (let x = 0; x < W; x++) {
+          let yT = 0; while (yT < Math.min(4, H - 1) && gridProtect[yT * W + x]) yT++;
+          let yB = H - 1; while (yB > Math.max(0, H - 5) && gridProtect[yB * W + x]) yB--;
+          const i0 = (yT * W + x) * 4, i1 = (yB * W + x) * 4;
+          topRow[x * 3] = sd[i0]; topRow[x * 3 + 1] = sd[i0 + 1]; topRow[x * 3 + 2] = sd[i0 + 2];
+          botRow[x * 3] = sd[i1]; botRow[x * 3 + 1] = sd[i1 + 1]; botRow[x * 3 + 2] = sd[i1 + 2];
+          topDistSum += Math.hypot(sd[i0] - bgTop[0], sd[i0 + 1] - bgTop[1], sd[i0 + 2] - bgTop[2]); topN++;
+          botDistSum += Math.hypot(sd[i1] - bgBot[0], sd[i1 + 1] - bgBot[1], sd[i1 + 2] - bgBot[2]); botN++;
+        }
+        const perimTrusted = (topDistSum / Math.max(1, topN)) < 48 && (botDistSum / Math.max(1, botN)) < 48;
+        const inkThr = Math.max(18, Math.min(54, fgDist * 0.24));
+
+        // Mask text pixels + anti-aliased glyph halos along the bg->fg color ramp while keeping unrelated shapes intact
+        const vx = fg[0] - bgMid[0], vy = fg[1] - bgMid[1], vz = fg[2] - bgMid[2];
+        const vLen2 = Math.max(1, vx * vx + vy * vy + vz * vz);
+        let masked = 0;
+        for (let y = 1; y < H - 1; y++) {
           const ty = y / Math.max(1, H - 1);
-          for (let x = padX; x < W - padX; x++) {
+          for (let x = 1; x < W - 1; x++) {
             const idx = y * W + x;
             if (gridProtect[idx]) continue;
             const p = idx * 4;
-            const dPerim = perimTrusted ? Math.max(Math.abs(sd[p] - (topRow[x * 3] * (1 - ty) + botRow[x * 3] * ty)),
+            const dPerim = perimTrusted ? Math.max(
+              Math.abs(sd[p] - (topRow[x * 3] * (1 - ty) + botRow[x * 3] * ty)),
               Math.abs(sd[p + 1] - (topRow[x * 3 + 1] * (1 - ty) + botRow[x * 3 + 1] * ty)),
-              Math.abs(sd[p + 2] - (topRow[x * 3 + 2] * (1 - ty) + botRow[x * 3 + 2] * ty))) : 0;
+              Math.abs(sd[p + 2] - (topRow[x * 3 + 2] * (1 - ty) + botRow[x * 3 + 2] * ty))
+            ) : 0;
             const dRefBg = Math.hypot(sd[p] - bgMid[0], sd[p + 1] - bgMid[1], sd[p + 2] - bgMid[2]);
             const dFg = Math.hypot(sd[p] - fg[0], sd[p + 1] - fg[1], sd[p + 2] - fg[2]);
-            if (dFg < dRefBg * 1.1 && (perimTrusted ? (dPerim > inkThr || dRefBg > inkThr) : dRefBg > inkThr)) mask[idx] = 1;
+            const dr0 = sd[p] - bgMid[0], dg0 = sd[p + 1] - bgMid[1], db0 = sd[p + 2] - bgMid[2];
+            const tRamp = (dr0 * vx + dg0 * vy + db0 * vz) / vLen2;
+            const perp = Math.hypot(dr0 - tRamp * vx, dg0 - tRamp * vy, db0 - tRamp * vz);
+            const onGlyphRamp = tRamp >= 0.14 && tRamp <= 1.25 && perp <= Math.max(32, fgDist * 0.24);
+
+            const lx0 = Math.max(0, x - 4), lx1 = Math.min(W - 1, x + 4);
+            const ly0 = Math.max(0, y - 4), ly1 = Math.min(H - 1, y + 4);
+            const nbLum = (lum[ly0 * W + x] + lum[ly1 * W + x] + lum[y * W + lx0] + lum[y * W + lx1]) * 0.25;
+            const strokePolarity = darkOnLight ? (nbLum - lum[idx]) : (lum[idx] - nbLum);
+            const fgMatch = dFg < Math.max(52, fgDist * 0.45);
+            const localStroke = strokePolarity > 18 && Math.abs(lum[idx] - fgLum) < Math.abs(lum[idx] - bgLum) * 1.55;
+            const bgDelta = dFg < dRefBg * 1.45 && (perimTrusted ? (dPerim > inkThr || dRefBg > inkThr) : dRefBg > inkThr);
+            if (fgMatch || onGlyphRamp || localStroke || bgDelta) {
+              mask[idx] = 1;
+              masked++;
+            }
           }
         }
-        // Dilate mask by 1-2px excluding protected grid borders
+        // Fallback if very low-contrast text left mask empty
+        if (masked === 0) {
+          for (let y = 1; y < H - 1; y++) {
+            for (let x = 1; x < W - 1; x++) {
+              const idx = y * W + x;
+              if (gridProtect[idx]) continue;
+              const p = idx * 4;
+              const dFg = Math.hypot(sd[p] - fg[0], sd[p + 1] - fg[1], sd[p + 2] - fg[2]);
+              const dRefBg = Math.hypot(sd[p] - bgMid[0], sd[p + 1] - bgMid[1], sd[p + 2] - bgMid[2]);
+              if (dFg < dRefBg * 1.35 && dRefBg > 12) mask[idx] = 1;
+            }
+          }
+        }
+        // Dilate mask across anti-aliased fringes excluding protected grid borders
         const dil = new Uint8Array(W * H);
         const maskIdx = [];
         for (let y = 1; y < H - 1; y++) {
@@ -4989,7 +5041,7 @@
                 for (let dx = -2; dx <= 2; dx++) {
                   const xx = x + dx; if (xx < 1 || xx >= W - 1) continue;
                   const nIdx = yy * W + xx;
-                  if (dx * dx + dy * dy <= 4 && !gridProtect[nIdx]) dil[nIdx] = 1;
+                  if (dx * dx + dy * dy <= 5 && !gridProtect[nIdx]) dil[nIdx] = 1;
                 }
               }
             }
@@ -5000,7 +5052,7 @@
           R[i] = sd[i * 4]; G[i] = sd[i * 4 + 1]; B[i] = sd[i * 4 + 2];
           if (dil[i]) maskIdx.push(i);
         }
-        // 4-directional inverse-distance boundary init (eliminates stroke interior gradients immediately)
+        // 4-directional inverse-distance boundary init (preserving unmasked background patterns/gradients)
         for (const i of maskIdx) {
           const x = i % W, y = (i / W) | 0;
           let lx = x - 1; while (lx > 0 && dil[y * W + lx]) lx--;
@@ -5014,8 +5066,8 @@
           }
           if (sw > 0) { R[i] = sr / sw; G[i] = sg / sw; B[i] = sb / sw; }
         }
-        // 8 sparse Jacobi smoothing iterations across masked pixels only
-        for (let it = 0; it < 8; it++) {
+        // 14 sparse Jacobi smoothing iterations across masked pixels only
+        for (let it = 0; it < 14; it++) {
           for (const i of maskIdx) {
             R[i] = (R[i - 1] + R[i + 1] + R[i - W] + R[i + W]) * 0.25;
             G[i] = (G[i - 1] + G[i + 1] + G[i - W] + G[i + W]) * 0.25;
@@ -5028,30 +5080,66 @@
         for (let i = 0; i < W * H; i++) {
           if (dil[i]) {
             od[i * 4] = Math.round(R[i]); od[i * 4 + 1] = Math.round(G[i]); od[i * 4 + 2] = Math.round(B[i]);
-            const edge = !dil[i - 1] || !dil[i + 1] || !dil[i - W] || !dil[i + W];
-            od[i * 4 + 3] = edge ? 210 : 255;
+            od[i * 4 + 3] = 255;
           } else {
-            od[i * 4 + 3] = 0; // Keep unmasked photo/pill/gradient pixels 100% untouched!
+            od[i * 4 + 3] = 0;
           }
         }
         oCtx.putImageData(outImg, 0, 0);
         return outCv;
       } catch { return null; }
     }
-    function sampleRegion(c, k, r) {
+    function sampleRegion(c, k, r, opts) {
+      opts = opts || {};
       const X = Math.max(0, Math.floor(r.x * k)), Y = Math.max(0, Math.floor(r.y * k)), W = Math.max(4, Math.min(c.width - X, Math.ceil(r.w * k))), H = Math.max(4, Math.min(c.height - Y, Math.ceil(r.h * k))), d = c.getContext('2d', { willReadFrequently: true }).getImageData(X, Y, W, H).data, ring = Math.max(1, Math.min(4, Math.round(Math.min(W, H) * .08))), cnt = {}, inCnt = {};
+      // Identify continuous horizontal/vertical border/grid lines inside R so they never corrupt bg, lerp, or ink bbox
+      const lum = new Float32Array(W * H);
+      for (let i = 0; i < W * H; i++) {
+        const p = i * 4;
+        lum[i] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+      }
+      const gridRow = new Uint8Array(H), gridCol = new Uint8Array(W);
+      for (let y = 0; y < H; y++) {
+        const up = Math.max(0, y - 3), dn = Math.min(H - 1, y + 3);
+        let sum = 0;
+        for (let x = 0; x < W; x++) sum += lum[y * W + x];
+        const mean = sum / Math.max(1, W);
+        let cons = 0;
+        for (let x = 0; x < W; x++) {
+          const lv = lum[y * W + x], nb = (lum[up * W + x] + lum[dn * W + x]) * 0.5;
+          if (Math.abs(lv - mean) < 22 && Math.abs(lv - nb) > 18) cons++;
+        }
+        if (cons >= Math.round(W * 0.84)) gridRow[y] = 1;
+      }
+      for (let x = 0; x < W; x++) {
+        const lf = Math.max(0, x - 3), rt = Math.min(W - 1, x + 3);
+        let sum = 0;
+        for (let y = 0; y < H; y++) sum += lum[y * W + x];
+        const mean = sum / Math.max(1, H);
+        let cons = 0;
+        for (let y = 0; y < H; y++) {
+          const lv = lum[y * W + x], nb = (lum[y * W + lf] + lum[y * W + rt]) * 0.5;
+          if (Math.abs(lv - mean) < 22 && Math.abs(lv - nb) > 18) cons++;
+        }
+        if (cons >= Math.round(H * 0.84)) gridCol[x] = 1;
+      }
+
       const ix0 = Math.floor(W * 0.12), ix1 = Math.ceil(W * 0.88), iy0 = Math.floor(H * 0.24), iy1 = Math.ceil(H * 0.76);
       let inTotal = 0;
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-        const i = (y * W + x) * 4;
-        if (x < ring || y < ring || x >= W - ring || y >= H - ring) {
-          const q = (d[i] >> 3) + ',' + (d[i + 1] >> 3) + ',' + (d[i + 2] >> 3), e = cnt[q] || (cnt[q] = { n: 0, r: 0, g: 0, b: 0 });
-          e.n++; e.r += d[i]; e.g += d[i + 1]; e.b += d[i + 2];
-        }
-        if (x >= ix0 && x < ix1 && y >= iy0 && y < iy1) {
-          const q = (d[i] >> 3) + ',' + (d[i + 1] >> 3) + ',' + (d[i + 2] >> 3), e = inCnt[q] || (inCnt[q] = { n: 0, r: 0, g: 0, b: 0 });
-          e.n++; e.r += d[i]; e.g += d[i + 1]; e.b += d[i + 2];
-          inTotal++;
+      for (let y = 0; y < H; y++) {
+        if (gridRow[y]) continue;
+        for (let x = 0; x < W; x++) {
+          if (gridCol[x]) continue;
+          const i = (y * W + x) * 4;
+          if (x < ring || y < ring || x >= W - ring || y >= H - ring || (y > 0 && gridRow[y - 1]) || (y < H - 1 && gridRow[y + 1])) {
+            const q = (d[i] >> 3) + ',' + (d[i + 1] >> 3) + ',' + (d[i + 2] >> 3), e = cnt[q] || (cnt[q] = { n: 0, r: 0, g: 0, b: 0 });
+            e.n++; e.r += d[i]; e.g += d[i + 1]; e.b += d[i + 2];
+          }
+          if (x >= ix0 && x < ix1 && y >= iy0 && y < iy1) {
+            const q = (d[i] >> 3) + ',' + (d[i + 1] >> 3) + ',' + (d[i + 2] >> 3), e = inCnt[q] || (inCnt[q] = { n: 0, r: 0, g: 0, b: 0 });
+            e.n++; e.r += d[i]; e.g += d[i + 1]; e.b += d[i + 2];
+            inTotal++;
+          }
         }
       }
       let be = null; for (const q in cnt) if (!be || cnt[q].n > be.n) be = cnt[q];
@@ -5063,23 +5151,44 @@
           bg = bIn;
         }
       }
-      // Measure top/bottom perimeter variation; if gradient/photo backdrop varies > 28 across edges, use per-column vertical lerp
-      let pMinR = 255, pMaxR = 0, pMinG = 255, pMaxG = 0, pMinB = 255, pMaxB = 0;
-      for (let x = 0; x < W; x++) {
-        for (const rY of [0, H - 1]) {
-          const p = (rY * W + x) * 4;
-          if (d[p] < pMinR) pMinR = d[p]; if (d[p] > pMaxR) pMaxR = d[p];
-          if (d[p + 1] < pMinG) pMinG = d[p + 1]; if (d[p + 1] > pMaxG) pMaxG = d[p + 1];
-          if (d[p + 2] < pMinB) pMinB = d[p + 2]; if (d[p + 2] > pMaxB) pMaxB = d[p + 2];
+
+      // Measure clean non-grid top & bottom border rows; enable smooth vertical lerp ONLY on clean smooth gradients
+      let topIdx = 0; while (topIdx < Math.min(5, H - 1) && gridRow[topIdx]) topIdx++;
+      let botIdx = H - 1; while (botIdx > Math.max(0, H - 6) && gridRow[botIdx]) botIdx--;
+      const rowCleanSmooth = (ry) => {
+        if (gridRow[ry]) return { ok: false, spread: 999 };
+        let mnR = 255, mxR = 0, mnG = 255, mxG = 0, mnB = 255, mxB = 0, adjDiffs = 0, nAdj = 0;
+        let prevP = -1;
+        for (let x = 0; x < W; x++) {
+          if (gridCol[x]) continue;
+          const p = (ry * W + x) * 4;
+          if (d[p] < mnR) mnR = d[p]; if (d[p] > mxR) mxR = d[p];
+          if (d[p + 1] < mnG) mnG = d[p + 1]; if (d[p + 1] > mxG) mxG = d[p + 1];
+          if (d[p + 2] < mnB) mnB = d[p + 2]; if (d[p + 2] > mxB) mxB = d[p + 2];
+          if (prevP >= 0) {
+            adjDiffs += Math.max(Math.abs(d[p] - d[prevP]), Math.abs(d[p + 1] - d[prevP + 1]), Math.abs(d[p + 2] - d[prevP + 2]));
+            nAdj++;
+          }
+          prevP = p;
         }
+        return { ok: nAdj > 4 && (adjDiffs / nAdj) < 12, spread: Math.max(mxR - mnR, mxG - mnG, mxB - mnB) };
+      };
+      const tInfo = rowCleanSmooth(topIdx), bInfo = rowCleanSmooth(botIdx);
+      let tbDiffSum = 0, tbDiffN = 0;
+      for (let x = 0; x < W; x++) {
+        if (gridCol[x]) continue;
+        const p0 = (topIdx * W + x) * 4, p1 = (botIdx * W + x) * 4;
+        tbDiffSum += Math.max(Math.abs(d[p0] - d[p1]), Math.abs(d[p0 + 1] - d[p1 + 1]), Math.abs(d[p0 + 2] - d[p1 + 2]));
+        tbDiffN++;
       }
-      const perimSpread = Math.max(pMaxR - pMinR, pMaxG - pMinG, pMaxB - pMinB);
-      const useLerpBg = perimSpread > 28 && W >= 12 && H >= 12;
+      const meanTbDelta = tbDiffN ? (tbDiffSum / tbDiffN) : 0;
+      const isComplexBg = !tInfo.ok || !bInfo.ok || tInfo.spread > 42 || bInfo.spread > 42;
+      const useLerpBg = !isComplexBg && tInfo.ok && bInfo.ok && meanTbDelta > 20 && W >= 12 && H >= 12;
       const topStrip = useLerpBg ? new Float32Array(W * 3) : null;
       const botStrip = useLerpBg ? new Float32Array(W * 3) : null;
       if (useLerpBg) {
         for (let x = 0; x < W; x++) {
-          const p0 = x * 4, p1 = ((H - 1) * W + x) * 4;
+          const p0 = (topIdx * W + x) * 4, p1 = (botIdx * W + x) * 4;
           topStrip[x * 3] = d[p0]; topStrip[x * 3 + 1] = d[p0 + 1]; topStrip[x * 3 + 2] = d[p0 + 2];
           botStrip[x * 3] = d[p1]; botStrip[x * 3 + 1] = d[p1 + 1]; botStrip[x * 3 + 2] = d[p1 + 2];
         }
@@ -5087,7 +5196,7 @@
       const dist = (i, x, y) => {
         if (useLerpBg) {
           if (x === undefined) { const px = i >> 2; x = px % W; y = (px / W) | 0; }
-          const ty = y / Math.max(1, H - 1), t3 = x * 3;
+          const ty = Math.max(0, Math.min(1, (y - topIdx) / Math.max(1, botIdx - topIdx))), t3 = x * 3;
           const rB = topStrip[t3] * (1 - ty) + botStrip[t3] * ty;
           const gB = topStrip[t3 + 1] * (1 - ty) + botStrip[t3 + 1] * ty;
           const bB = topStrip[t3 + 2] * (1 - ty) + botStrip[t3 + 2] * ty;
@@ -5097,28 +5206,36 @@
       };
       const rowCnt = new Int32Array(H), colCnt = new Int32Array(W);
       let md = 0;
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-        const v = dist((y * W + x) * 4, x, y);
-        if (v > md) md = v;
+      for (let y = 0; y < H; y++) {
+        if (gridRow[y]) continue;
+        for (let x = 0; x < W; x++) {
+          if (gridCol[x]) continue;
+          const v = dist((y * W + x) * 4, x, y);
+          if (v > md) md = v;
+        }
       }
-      const inkThr = Math.max(30, Math.min(70, md * .44));
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-        if (dist((y * W + x) * 4, x, y) > inkThr) rowCnt[y]++;
+      const inkThr = Math.max(26, Math.min(68, md * .42));
+      for (let y = 0; y < H; y++) {
+        if (gridRow[y]) continue;
+        for (let x = 0; x < W; x++) {
+          if (gridCol[x]) continue;
+          if (dist((y * W + x) * 4, x, y) > inkThr) rowCnt[y]++;
+        }
       }
-      for (let y = 0; y < H; y++) if (rowCnt[y] > W * .78) rowCnt[y] = 0;
+      for (let y = 0; y < H; y++) if (rowCnt[y] > W * .82) rowCnt[y] = 0;
       for (let y = 0; y < H; y++) if (rowCnt[y] > 0) for (let x = 0; x < W; x++) {
-        if (dist((y * W + x) * 4, x, y) > inkThr) colCnt[x]++;
+        if (!gridCol[x] && dist((y * W + x) * 4, x, y) > inkThr) colCnt[x]++;
       }
-      for (let x = 0; x < W; x++) if (colCnt[x] > H * .78) colCnt[x] = 0;
+      for (let x = 0; x < W; x++) if (colCnt[x] > H * .82) colCnt[x] = 0;
       let x0 = W, y0 = H, x1 = -1, y1 = -1, ink = 0;
-      const minRowInk = Math.max(1, Math.floor(W * .012));
-      const minColInk = Math.max(1, Math.floor(H * .015));
+      const minRowInk = Math.max(1, Math.floor(W * .010));
+      const minColInk = Math.max(1, Math.floor(H * .012));
       for (let y = 0; y < H; y++) if (rowCnt[y] >= minRowInk) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
       for (let x = 0; x < W; x++) if (colCnt[x] >= minColInk) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
-      // Unwrap button/pill/badge container if detected box is filled >50% by a uniform non-bg container color with text ink inside
-      if (!r._nested && !useLerpBg && x1 > x0 + 16 && y1 > y0 + 14) {
-        const inX = Math.max(6, Math.min(18, Math.round((y1 - y0 + 1) * 0.24)));
-        const inY = Math.max(4, Math.min(10, Math.round((y1 - y0 + 1) * 0.12)));
+      // Unwrap button/pill/badge container only if uniform container color wraps >=58% without clipping OCR anchor
+      if (!r._nested && !r._anchor && !useLerpBg && x1 > x0 + 18 && y1 > y0 + 14) {
+        const inX = Math.max(3, Math.min(8, Math.round((y1 - y0 + 1) * 0.14)));
+        const inY = Math.max(2, Math.min(6, Math.round((y1 - y0 + 1) * 0.10)));
         const bx0 = x0 + inX, bx1 = x1 - inX, by0 = y0 + inY, by1 = y1 - inY;
         if (bx1 > bx0 + 8 && by1 > by0 + 6) {
           const bCnt = {}; let bTot = 0;
@@ -5127,26 +5244,43 @@
             const e = bCnt[q] || (bCnt[q] = { n: 0, r: 0, g: 0, b: 0 }); e.n++; e.r += d[p]; e.g += d[p + 1]; e.b += d[p + 2]; bTot++;
           }
           let bm = null; for (const q in bCnt) if (!bm || bCnt[q].n > bm.n) bm = bCnt[q];
-          if (bm && bTot > 0 && (bm.n / bTot) >= 0.52) {
+          if (bm && bTot > 0 && (bm.n / bTot) >= 0.58) {
             const cBg = [bm.r / bm.n, bm.g / bm.n, bm.b / bm.n];
-            if (Math.max(Math.abs(cBg[0] - bg[0]), Math.abs(cBg[1] - bg[1]), Math.abs(cBg[2] - bg[2])) > 36) {
+            if (Math.max(Math.abs(cBg[0] - bg[0]), Math.abs(cBg[1] - bg[1]), Math.abs(cBg[2] - bg[2])) > 40) {
               let innerInk = 0;
               for (let y = by0; y <= by1; y++) for (let x = bx0; x <= bx1; x++) {
                 const p = (y * W + x) * 4;
                 if (Math.max(Math.abs(d[p] - cBg[0]), Math.abs(d[p + 1] - cBg[1]), Math.abs(d[p + 2] - cBg[2])) > 36) innerInk++;
               }
               const cov = innerInk / bTot;
-              if (cov >= 0.015 && cov <= 0.44) {
-                return sampleRegion(c, k, { x: (X + bx0) / k, y: (Y + by0) / k, w: (bx1 - bx0 + 1) / k, h: (by1 - by0 + 1) / k, _nested: 1 });
+              if (cov >= 0.02 && cov <= 0.42) {
+                return sampleRegion(c, k, { x: (X + bx0) / k, y: (Y + by0) / k, w: (bx1 - bx0 + 1) / k, h: (by1 - by0 + 1) / k, _nested: 1 }, opts);
               }
             }
           }
         }
       }
+      // If ML Kit provided an exact box anchor, ensure detected ink bounds never shrink catastrophically or lose letters
+      if (r._anchor && x1 >= x0 && y1 >= y0) {
+        const ax0 = Math.max(0, Math.round((r._anchor.x - r.x) * k));
+        const ay0 = Math.max(0, Math.round((r._anchor.y - r.y) * k));
+        const ax1 = Math.min(W - 1, Math.round((r._anchor.x + r._anchor.w - r.x) * k));
+        const ay1 = Math.min(H - 1, Math.round((r._anchor.y + r._anchor.h - r.y) * k));
+        if ((x1 - x0 + 1) < (ax1 - ax0 + 1) * 0.65 || (y1 - y0 + 1) < (ay1 - ay0 + 1) * 0.55) {
+          x0 = Math.min(x0, ax0); x1 = Math.max(x1, ax1);
+          y0 = Math.min(y0, ay0); y1 = Math.max(y1, ay1);
+        }
+      } else if (r._anchor && (x1 < x0 || y1 < y0)) {
+        x0 = Math.max(0, Math.round((r._anchor.x - r.x) * k));
+        y0 = Math.max(0, Math.round((r._anchor.y - r.y) * k));
+        x1 = Math.min(W - 1, Math.round((r._anchor.x + r._anchor.w - r.x) * k));
+        y1 = Math.min(H - 1, Math.round((r._anchor.y + r._anchor.h - r.y) * k));
+      }
+
       const lineBands = [];
       let inBand = false, bStart = 0;
       for (let y = Math.max(0, y0); y <= Math.min(H - 1, y1); y++) {
-        if (rowCnt[y] >= minRowInk) {
+        if (rowCnt[y] >= minRowInk && !gridRow[y]) {
           if (!inBand) { inBand = true; bStart = y; }
         } else if (inBand) {
           if (y - bStart >= 3) lineBands.push([bStart, y - 1]);
@@ -5159,14 +5293,16 @@
       const midBandY0 = y0 + Math.floor((y1 - y0) * 0.24), midBandY1 = y1 - Math.floor((y1 - y0) * 0.22);
       if (x1 >= x0 && y1 >= y0) {
         for (let y = y0; y <= y1; y++) {
+          if (gridRow[y]) continue;
           let run = 0;
           const inCore = y >= midBandY0 && y <= midBandY1;
           for (let x = x0; x <= x1; x++) {
+            if (gridCol[x]) { if (run > 0 && inCore) coreRuns.push(run); run = 0; continue; }
             const i = (y * W + x) * 4;
             const dv = dist(i, x, y);
-            if (dv > inkThr && !(rowCnt[y] === 0 || colCnt[x] === 0)) {
+            if (dv > inkThr && rowCnt[y] > 0 && colCnt[x] > 0) {
               ink++; run++;
-              if (dv >= md * .58) fgSamples.push([d[i], d[i + 1], d[i + 2], dv]);
+              if (dv >= md * .56) fgSamples.push([d[i], d[i + 1], d[i + 2], dv]);
             } else if (run > 0) { if (inCore) coreRuns.push(run); run = 0; }
           }
           if (run > 0 && inCore) coreRuns.push(run);
@@ -5174,7 +5310,6 @@
       }
       let fg;
       if (fgSamples.length) {
-        // Sample purest ink strokes (highest contrast core pixels away from anti-aliasing edge)
         fgSamples.sort((a, b) => b[3] - a[3]);
         const topK = fgSamples.slice(0, Math.max(1, Math.ceil(fgSamples.length * 0.35)));
         topK.sort((a, b) => (a[0] + a[1] + a[2]) - (b[0] + b[1] + b[2]));
@@ -5189,7 +5324,6 @@
       const medBandPx = bandHeights.length ? bandHeights[Math.floor(bandHeights.length / 2)] : Math.max(8, y1 - y0 + 1);
       const lineH = Math.max(6, medBandPx / k);
 
-      // Continuous stroke-width calibration across weights 300..800 (adjusting for light-on-dark bloom)
       coreRuns.sort((a, b) => a - b);
       const medStrokePx = coreRuns.length ? coreRuns[Math.floor(coreRuns.length * 0.5)] : 1;
       const strokeRatio = medBandPx > 0 ? (medStrokePx / medBandPx) : 0;
@@ -5207,13 +5341,15 @@
       }
       const isBold = weight >= 600;
 
-      // Estimate Italic slant & Font Family ('Tinos' serif / 'Cousine' mono / 'Sans') even on 1-3 glyph runs
+      // Estimate Italic slant, Font Family ('Tinos' / 'Cousine' / 'Sans'), and true Baseline (modal glyph bottom)
       let fam = 'Sans', isItalic = false, align = 'left', serifScore = 0, cellBox = null;
+      let baselineY = (Y + y1 + 1) / k;
       if (x1 > x0 + 3 && y1 > y0 + 5) {
         const colIn = new Uint8Array(x1 - x0 + 1);
         for (let x = x0; x <= x1; x++) {
+          if (gridCol[x]) continue;
           for (let y = y0; y <= y1; y++) {
-            if (dist((y * W + x) * 4, x, y) > inkThr && rowCnt[y] > 0) { colIn[x - x0] = 1; break; }
+            if (!gridRow[y] && dist((y * W + x) * 4, x, y) > inkThr && rowCnt[y] > 0) { colIn[x - x0] = 1; break; }
           }
         }
         const chars = [];
@@ -5226,13 +5362,29 @@
         const topRowEnd = y0 + Math.max(2, Math.floor((y1 - y0) * 0.28));
         const botRowBeg = y1 - Math.max(2, Math.floor((y1 - y0) * 0.28));
         let slants = [];
+        const charBots = [];
         for (const [cx0, cx1] of chars) {
-          let tx = 0, tn = 0, bx2 = 0, bn = 0;
-          for (let y = y0; y <= topRowEnd; y++) for (let x = cx0; x <= cx1; x++) if (dist((y * W + x) * 4, x, y) > inkThr) { tx += x; tn++; }
-          for (let y = botRowBeg; y <= y1; y++) for (let x = cx0; x <= cx1; x++) if (dist((y * W + x) * 4, x, y) > inkThr) { bx2 += x; bn++; }
+          let tx = 0, tn = 0, bx2 = 0, bn = 0, cMaxY = -1;
+          for (let y = y0; y <= topRowEnd; y++) if (!gridRow[y]) for (let x = cx0; x <= cx1; x++) if (dist((y * W + x) * 4, x, y) > inkThr) { tx += x; tn++; }
+          for (let y = botRowBeg; y <= y1; y++) if (!gridRow[y]) for (let x = cx0; x <= cx1; x++) if (dist((y * W + x) * 4, x, y) > inkThr) { bx2 += x; bn++; if (y > cMaxY) cMaxY = y; }
           if (tn >= 2 && bn >= 2) slants.push(((tx / tn) - (bx2 / bn)) / Math.max(6, medBandPx));
+          if (cMaxY >= y0 + Math.floor((y1 - y0) * 0.45)) charBots.push(cMaxY);
         }
-        if (!hasShirorekha && ((slants.length >= 2 && slants.sort((a, b) => a - b)[Math.floor(slants.length * 0.5)] >= 0.105) || (slants.length === 1 && slants[0] >= 0.145))) {
+        if (charBots.length >= 2) {
+          const botHist = {};
+          let bestBot = charBots[0], bestBCnt = 0;
+          for (const cb of charBots) {
+            const bKey = Math.round(cb);
+            const cntB = (botHist[bKey] = (botHist[bKey] || 0) + 1);
+            if (cntB > bestBCnt || (cntB === bestBCnt && bKey < bestBot)) { bestBCnt = cntB; bestBot = bKey; }
+          }
+          if (bestBCnt >= 2) baselineY = (Y + bestBot + 1) / k;
+          else {
+            charBots.sort((a, b) => a - b);
+            baselineY = (Y + charBots[Math.floor(charBots.length * 0.35)] + 1) / k;
+          }
+        }
+        if (!hasShirorekha && ((slants.length >= 2 && slants.sort((a, b) => a - b)[Math.floor(slants.length * 0.5)] >= 0.115) || (slants.length === 1 && slants[0] >= 0.155))) {
           isItalic = true;
         }
         // Monospace check
@@ -5245,62 +5397,70 @@
           if (pitches.length >= 3) {
             const meanP = pitches.reduce((a, b) => a + b, 0) / pitches.length;
             const stdP = Math.sqrt(pitches.reduce((a, b) => a + (b - meanP) * (b - meanP), 0) / pitches.length);
-            if (meanP > 4 && stdP / meanP < 0.13) fam = 'Cousine';
+            if (meanP > 4 && stdP / meanP < 0.115) fam = 'Cousine';
           }
         }
-        // Serif check (maps to Tinos): works from >= 1 glyph using foot/cap flare OR thick-to-thin stroke contrast
-        if (fam === 'Sans' && chars.length >= 1) {
-          let flareHits = 0, modHits = 0, checkedChars = 0;
+        // Bilateral stem-serif check: inspect ONLY single-stem glyphs with symmetric foot/cap serif brackets
+        if (fam === 'Sans' && chars.length >= 2) {
+          let stemSerifHits = 0, stemChecked = 0, modHits = 0, modChecked = 0;
           const byBase = y0 + Math.round(medBandPx * 0.90);
           for (const [cx0, cx1] of chars) {
+            const cw = cx1 - cx0 + 1;
             let cy0 = H, cy1 = -1;
             for (let y = y0; y <= Math.min(y1, byBase + 4); y++) {
+              if (gridRow[y]) continue;
               for (let x = cx0; x <= cx1; x++) if (dist((y * W + x) * 4, x, y) > inkThr) { if (y < cy0) cy0 = y; if (y > cy1) cy1 = y; break; }
             }
             const ch = cy1 - cy0 + 1;
-            if (ch < Math.max(9, medBandPx * 0.62)) continue;
-            checkedChars++;
+            if (ch < Math.max(10, medBandPx * 0.65)) continue;
+            const mRow = Math.round(cy0 + ch * 0.5);
+            let mRun = 0, mMinX = W, mMaxX = -1, mSegs = 0, inS = false;
+            for (let x = cx0; x <= cx1; x++) {
+              if (dist((mRow * W + x) * 4, x, mRow) > inkThr) { if (!inS) { inS = true; mSegs++; } mRun++; if (x < mMinX) mMinX = x; if (x > mMaxX) mMaxX = x; }
+              else inS = false;
+            }
+            if (mSegs === 1 && mRun > 0 && mRun <= cw * 0.56) {
+              stemChecked++;
+              let fMinX = W, fMaxX = -1, cMinX = W, cMaxX = -1;
+              for (let y = Math.max(cy0, cy1 - 1); y <= cy1; y++) {
+                for (let x = cx0; x <= cx1; x++) if (dist((y * W + x) * 4, x, y) > inkThr) { if (x < fMinX) fMinX = x; if (x > fMaxX) fMaxX = x; }
+              }
+              for (let y = cy0; y <= Math.min(cy1, cy0 + 1); y++) {
+                for (let x = cx0; x <= cx1; x++) if (dist((y * W + x) * 4, x, y) > inkThr) { if (x < cMinX) cMinX = x; if (x > cMaxX) cMaxX = x; }
+              }
+              const footBilateral = fMaxX >= fMinX && (mMinX - fMinX) >= 1.2 && (fMaxX - mMaxX) >= 1.2;
+              const capBilateral = cMaxX >= cMinX && (mMinX - cMinX) >= 1.2 && (cMaxX - mMaxX) >= 1.2;
+              if (footBilateral || capBilateral) stemSerifHits++;
+            }
             const m0 = cy0 + Math.floor(ch * 0.35), m1 = cy0 + Math.floor(ch * 0.65);
-            let midW = 0, midN = 0, footW = 0, capW = 0;
             const glyphRuns = [];
             for (let y = m0; y <= m1; y++) {
-              let rw = 0, curR = 0;
+              let curR = 0;
               for (let x = cx0; x <= cx1; x++) {
-                if (dist((y * W + x) * 4, x, y) > inkThr) { rw++; curR++; }
+                if (dist((y * W + x) * 4, x, y) > inkThr) curR++;
                 else if (curR > 0) { glyphRuns.push(curR); curR = 0; }
               }
               if (curR > 0) glyphRuns.push(curR);
-              if (rw > 0) { midW += rw; midN++; }
             }
-            const avgMid = midN ? (midW / midN) : 0;
-            for (let y = cy0; y <= Math.min(cy1, cy0 + 1); y++) {
-              let rw = 0; for (let x = cx0; x <= cx1; x++) if (dist((y * W + x) * 4, x, y) > inkThr) rw++;
-              if (rw > capW) capW = rw;
-            }
-            for (let y = Math.max(cy0, cy1 - 1); y <= cy1; y++) {
-              let rw = 0; for (let x = cx0; x <= cx1; x++) if (dist((y * W + x) * 4, x, y) > inkThr) rw++;
-              if (rw > footW) footW = rw;
-            }
-            const maxEnd = Math.max(capW, footW);
-            if (avgMid > 0 && maxEnd >= avgMid * 1.48 && maxEnd >= avgMid + 1.4) flareHits++;
-            if (glyphRuns.length >= 3) {
+            if (glyphRuns.length >= 4) {
+              modChecked++;
               glyphRuns.sort((a, b) => a - b);
-              const rLow = glyphRuns[Math.floor(glyphRuns.length * 0.18)];
-              const rHigh = glyphRuns[Math.floor(glyphRuns.length * 0.85)];
-              if (rLow >= 1 && rHigh >= rLow * 1.62 && rHigh - rLow >= 1.5) modHits++;
+              const rLow = glyphRuns[Math.floor(glyphRuns.length * 0.15)];
+              const rHigh = glyphRuns[Math.floor(glyphRuns.length * 0.88)];
+              if (rLow >= 1 && rHigh >= rLow * 1.95 && rHigh - rLow >= 1.8) modHits++;
             }
           }
-          if (checkedChars > 0) {
-            serifScore = (flareHits * 1.2 + modHits * 0.9) / checkedChars;
-            if (serifScore >= 0.45) fam = 'Tinos';
+          if (stemChecked >= 1) {
+            serifScore = (stemSerifHits / stemChecked) * 0.85 + (modChecked ? (modHits / modChecked) * 0.25 : 0);
+            if (serifScore >= 0.52 && stemSerifHits >= 1) fam = 'Tinos';
           }
         }
       }
-      // Infer alignment inside enclosed table cell / container, falling back to page bounds
+      // Infer alignment inside enclosed table cell / container, respecting column left-alignment among sibling OCR boxes
       const bx = { x: (X + x0) / k, y: (Y + y0) / k, w: Math.max(2, x1 - x0 + 1) / k, h: Math.max(2, y1 - y0 + 1) / k };
       const imgW = c.width;
       const boxCx = bx.x * k + bx.w * k * 0.5;
-      const boxCy = Math.max(0, Math.min(c.height - 1, Math.round((bx.y + bx.h * 0.5) * k)));
+      let hasLeftBorderOnly = false;
       try {
         const sCtx = c.getContext('2d', { willReadFrequently: true });
         const scanHalf = Math.min(imgW, Math.max(140, Math.round(bx.w * k * 4.5)));
@@ -5324,26 +5484,40 @@
         let cellL = -1, cellR = -1;
         for (let cx = localBxL - 2; cx >= 0; cx--) if (isBorderCol(cx)) { cellL = sx0 + cx + 1; break; }
         for (let cx = localBxR + 2; cx < sW; cx++) if (isBorderCol(cx)) { cellR = sx0 + cx - 1; break; }
+        if (cellL >= 0 && cellR <= cellL) hasLeftBorderOnly = true;
         if (cellL >= 0 && cellR > cellL + bx.w * k + 4) {
           cellBox = { x: cellL / k, w: (cellR - cellL) / k };
           const padL = bx.x * k - cellL, padR = cellR - (bx.x + bx.w) * k;
-          if (Math.abs(padL - padR) <= Math.max(6, (cellR - cellL) * 0.16) && padL >= 3) align = 'center';
-          else if (padR < 16 && padL > padR * 2.0) align = 'right';
+          if (Math.abs(padL - padR) <= Math.max(6, (cellR - cellL) * 0.14) && padL >= 4 && padR >= 4) align = 'center';
+          else if (padR < 16 && padL > padR * 2.2) align = 'right';
           else align = 'left';
         }
       } catch (_) { }
-      if (!cellBox) {
-        const midX = (bx.x + bx.w * 0.5) * k;
-        if (Math.abs(midX - imgW * 0.5) < 24 && bx.x * k > 44 && (imgW - (bx.x + bx.w) * k) > 44) align = 'center';
-        else if ((imgW - (bx.x + bx.w) * k) > 36 && (imgW - (bx.x + bx.w) * k) < imgW * 0.35 && bx.x * k > imgW * 0.48) align = 'right';
+      if (!cellBox && !hasLeftBorderOnly) {
+        let colLeftSibs = 0;
+        if (Array.isArray(opts.boxes)) {
+          for (const q of opts.boxes) {
+            if (!q || Math.abs(q.y - bx.y) < 3) continue;
+            if (Math.abs(q.y - bx.y) <= bx.h * 5.0 && Math.abs(q.x - bx.x) <= Math.max(8, bx.h * 0.35)) colLeftSibs++;
+          }
+        }
+        if (colLeftSibs < 1) {
+          const midX = (bx.x + bx.w * 0.5) * k;
+          if (Math.abs(midX - imgW * 0.5) < 18 && bx.x * k > 48 && (imgW - (bx.x + bx.w) * k) > 48) align = 'center';
+          else if ((imgW - (bx.x + bx.w) * k) > 36 && (imgW - (bx.x + bx.w) * k) < imgW * 0.35 && bx.x * k > imgW * 0.55) align = 'right';
+        }
       }
 
       const cleanEdge = (yA, yB) => {
         let rr = 0, gg = 0, bb = 0, nn = 0;
         const xa = Math.max(0, x0), xb = Math.min(W - 1, x1 >= x0 ? x1 : W - 1);
-        for (let y = Math.max(0, yA); y < Math.min(H, yB); y++) for (let x = xa; x <= xb; x++) {
-          const i = (y * W + x) * 4;
-          if (dist(i, x, y) <= inkThr) { rr += d[i]; gg += d[i + 1]; bb += d[i + 2]; nn++; }
+        for (let y = Math.max(0, yA); y < Math.min(H, yB); y++) {
+          if (gridRow[y]) continue;
+          for (let x = xa; x <= xb; x++) {
+            if (gridCol[x]) continue;
+            const i = (y * W + x) * 4;
+            if (dist(i, x, y) <= inkThr) { rr += d[i]; gg += d[i + 1]; bb += d[i + 2]; nn++; }
+          }
         }
         return nn ? [rr / nn, gg / nn, bb / nn] : bg;
       };
@@ -5354,6 +5528,8 @@
         bg: hx2(...t), bg2: hx2(...b), fg: hx2(...fg),
         box: bx,
         cellBox,
+        baselineY,
+        isComplexBg,
         ink: ink / (Math.max(2, x1 - x0 + 1) * Math.max(2, y1 - y0 + 1)),
         lineH,
         medStrokePx: medStrokePx / k,
@@ -6697,8 +6873,25 @@ ${sg ? `<p class="mu" style="margin:4px 2px 8px">Draw a signature, tap the page 
           if (maxH > minH * 1.9) continue;
           const ovY = Math.min(o.y + o.h, b.y + b.h) - Math.max(o.y, b.y);
           const gapX = Math.max(0, b.x - (o.x + o.w), o.x - (b.x + b.w));
-          if (ovY > .45 * minH && Math.abs(bCy - oCy) <= minH * .55 && gapX <= minH * 1.75) {
-            mg = o; break;
+          if (ovY > .45 * minH && Math.abs(bCy - oCy) <= minH * .55 && gapX <= minH * 1.6) {
+            let gridBetween = false;
+            const gx0 = Math.min(o.x + o.w, b.x + b.w), gx1 = Math.max(o.x, b.x);
+            if (gx1 > gx0 + 2) {
+              const gy0 = Math.max(0, Math.round(Math.min(o.y, b.y) - 3)), gy1 = Math.min(h - 1, Math.round(Math.max(o.y + o.h, b.y + b.h) + 3));
+              const gSpan = gy1 - gy0 + 1;
+              if (gSpan >= 8) {
+                for (let gx = Math.round(gx0 + 1); gx < Math.round(gx1); gx++) {
+                  let colSum = 0; for (let gy = gy0; gy <= gy1; gy++) colSum += g[gy * w + gx];
+                  const mc = colSum / gSpan;
+                  let cons = 0; for (let gy = gy0; gy <= gy1; gy++) if (Math.abs(g[gy * w + gx] - mc) < 24) cons++;
+                  if (cons / gSpan > 0.85) {
+                    const nb = (g[((gy0 + gy1) >> 1) * w + Math.max(0, gx - 2)] + g[((gy0 + gy1) >> 1) * w + Math.min(w - 1, gx + 2)]) * 0.5;
+                    if (Math.abs(mc - nb) > 20) { gridBetween = true; break; }
+                  }
+                }
+              }
+            }
+            if (!gridBetween) { mg = o; break; }
           }
         }
         if (mg) {
@@ -6714,7 +6907,9 @@ ${sg ? `<p class="mu" style="margin:4px 2px 8px">Draw a signature, tap the page 
         for (const k of cleanBoxes) {
           const ix = Math.max(0, Math.min(b.x + b.w, k.x + k.w) - Math.max(b.x, k.x));
           const iy = Math.max(0, Math.min(b.y + b.h, k.y + k.h) - Math.max(b.y, k.y));
-          if (ix * iy > 0.6 * Math.min(b.w * b.h, k.w * k.h)) { dup = true; break; }
+          const minA = Math.max(1, Math.min(b.w * b.h, k.w * k.h));
+          const sameBandDup = (iy / Math.max(1, Math.min(b.h, k.h))) >= 0.55 && (ix / Math.max(1, Math.min(b.w, k.w))) >= 0.45;
+          if ((ix * iy) / minA > 0.45 || sameBandDup) { dup = true; break; }
         }
         if (!dup) cleanBoxes.push(b);
       }
@@ -8410,7 +8605,7 @@ ${sg ? `<p class="mu" style="margin:4px 2px 8px">Draw a signature, tap the page 
 
     /* ===== photo-style pan + pinch zoom surface ===== */
     function PanZoom(vp, ct, o) {
-      o = o || {}; const Z = { s: 1, x: 0, y: 0, W: o.W || ct.offsetWidth || 1, H: o.H || ct.offsetHeight || 1, min: 1, max: 8 }; ct.style.transformOrigin = '0 0';
+      o = o || {}; const Z = { s: 1, x: 0, y: 0, W: o.W || ct.offsetWidth || 1, H: o.H || ct.offsetHeight || 1, min: 1, max: 8, _panning: false, _pinching: false, _lastGestureEnd: 0 }; ct.style.transformOrigin = '0 0';
       const vw = () => vp.clientWidth, vh = () => vp.clientHeight;
       Z.clamp = () => { const sw = Z.W * Z.s, sh = Z.H * Z.s; Z.x = sw <= vw() ? (vw() - sw) / 2 : Math.max(vw() - sw, Math.min(0, Z.x)); Z.y = sh <= vh() ? (vh() - sh) / 2 : Math.max(vh() - sh, Math.min(0, Z.y)) };
       Z.apply = () => { Z.clamp(); ct.style.transform = `translate(${Z.x}px,${Z.y}px) scale(${Z.s})`; o.onChange && o.onChange(Z) };
@@ -8420,18 +8615,73 @@ ${sg ? `<p class="mu" style="margin:4px 2px 8px">Draw a signature, tap the page 
       const P = new Map(); let g = null, tapT = 0, tapX = 0, tapY = 0, raf = 0; vp.style.touchAction = 'none';
       const rel = e => { const r = vp.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] };
       const two = () => { const [a, b] = [...P.values()]; return { cx: (a[0] + b[0]) / 2, cy: (a[1] + b[1]) / 2, d: Math.max(8, Math.hypot(a[0] - b[0], a[1] - b[1])) } };
-      vp.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && e.button !== 0) return; cancelAnimationFrame(raf); P.set(e.pointerId, rel(e)); if (P.size === 1) { g = { m: 1, x0: Z.x, y0: Z.y, sx: P.get(e.pointerId)[0], sy: P.get(e.pointerId)[1], moved: 0, vx: 0, vy: 0, lt: performance.now(), lx: P.get(e.pointerId)[0], ly: P.get(e.pointerId)[1] } } else if (P.size === 2) { const t = two(); g = { m: 2, dPrev: t.d, prevCx: t.cx, prevCy: t.cy, moved: 1 } } }, true);
+      vp.addEventListener('pointerdown', e => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        cancelAnimationFrame(raf);
+        P.set(e.pointerId, rel(e));
+        if (P.size === 1) {
+          const canPan = !o.panOne || !!o.panOne(e);
+          g = { m: 1, canPan, x0: Z.x, y0: Z.y, sx: P.get(e.pointerId)[0], sy: P.get(e.pointerId)[1], moved: 0, vx: 0, vy: 0, lt: performance.now(), lx: P.get(e.pointerId)[0], ly: P.get(e.pointerId)[1] };
+        } else if (P.size >= 2) {
+          const t = two();
+          Z._pinching = true; Z._panning = false;
+          g = { m: 2, canPan: true, dPrev: t.d, prevCx: t.cx, prevCy: t.cy, moved: 1 };
+        }
+      }, true);
       vp.addEventListener('pointermove', e => {
-        if (!P.has(e.pointerId) || !g) return; P.set(e.pointerId, rel(e));
-        if (g.m === 2 && P.size >= 2) { const t = two(), oldS = Z.s, ux = (g.prevCx - Z.x) / oldS, uy = (g.prevCy - Z.y) / oldS, ns = Math.max(Z.min, Math.min(Z.max, oldS * t.d / g.dPrev)); Z.x = t.cx - ux * ns; Z.y = t.cy - uy * ns; Z.s = ns; g.prevCx = t.cx; g.prevCy = t.cy; g.dPrev = t.d; Z.apply(); return }
-        if (g.m === 1 && P.size === 1) { const [x, y] = P.get(e.pointerId), dx = x - g.sx, dy = y - g.sy; if (Math.hypot(dx, dy) > 7) g.moved = 1; if (g.moved && (!o.panOne || o.panOne())) { const now = performance.now(), dt = Math.max(1, now - g.lt); g.vx = (x - g.lx) / dt; g.vy = (y - g.ly) / dt; g.lt = now; g.lx = x; g.ly = y; Z.x = g.x0 + dx; Z.y = g.y0 + dy; Z.apply() } }
+        if (!P.has(e.pointerId) || !g) return;
+        P.set(e.pointerId, rel(e));
+        if (g.m === 2 && P.size >= 2) {
+          const t = two(), oldS = Z.s, ux = (g.prevCx - Z.x) / oldS, uy = (g.prevCy - Z.y) / oldS, ns = Math.max(Z.min, Math.min(Z.max, oldS * t.d / g.dPrev));
+          Z.x = t.cx - ux * ns; Z.y = t.cy - uy * ns; Z.s = ns; g.prevCx = t.cx; g.prevCy = t.cy; g.dPrev = t.d; Z.apply(); return;
+        }
+        if (g.m === 1 && P.size === 1) {
+          const [x, y] = P.get(e.pointerId), dx = x - g.sx, dy = y - g.sy;
+          if (Math.hypot(dx, dy) > 8) g.moved = 1;
+          if (g.moved && g.canPan) {
+            Z._panning = true;
+            const now = performance.now(), dt = Math.max(1, now - g.lt);
+            g.vx = (x - g.lx) / dt; g.vy = (y - g.ly) / dt; g.lt = now; g.lx = x; g.ly = y;
+            Z.x = g.x0 + dx; Z.y = g.y0 + dy; Z.apply();
+          }
+        }
       }, true);
       const up = e => {
-        if (!P.has(e.pointerId)) return; const pt = P.get(e.pointerId); P.delete(e.pointerId); if (!g) return;
-        if (g.m === 2) { if (Z.s < Z.min || Z.s > Z.max) { Z.s = Math.max(Z.min, Math.min(Z.max, Z.s)); Z.apply() } if (P.size < 2) { g = P.size === 1 ? { m: 1, x0: Z.x, y0: Z.y, sx: [...P.values()][0][0], sy: [...P.values()][0][1], moved: 1, vx: 0, vy: 0, lt: performance.now(), lx: 0, ly: 0 } : null; settle() } return }
+        if (!P.has(e.pointerId)) return;
+        const pt = P.get(e.pointerId); P.delete(e.pointerId);
+        if (!g) return;
+        if (g.m === 2) {
+          if (Z.s < Z.min || Z.s > Z.max) { Z.s = Math.max(Z.min, Math.min(Z.max, Z.s)); Z.apply() }
+          if (P.size < 2) {
+            Z._pinching = false; Z._panning = false; Z._lastGestureEnd = performance.now();
+            g = P.size === 1 ? { m: 1, canPan: false, x0: Z.x, y0: Z.y, sx: [...P.values()][0][0], sy: [...P.values()][0][1], moved: 1, vx: 0, vy: 0, lt: performance.now(), lx: 0, ly: 0 } : null;
+            settle();
+          }
+          return;
+        }
         if (g.m === 1) {
-          const was = g; g = null; if (!was.moved) { const n = performance.now(); if (o.dbl && o.dbl() && n - tapT < 320 && Math.hypot(pt[0] - tapX, pt[1] - tapY) < 34) { tapT = 0; if (Z.s > 1.2) Z.zoomAt(1, pt[0], pt[1]); else Z.zoomAt(2.6, pt[0], pt[1]); vp._nc = 1; setTimeout(() => vp._nc = 0, 80) } else { tapT = n; tapX = pt[0]; tapY = pt[1] } return }
-          vp._nc = 1; setTimeout(() => vp._nc = 0, 60); if (o.panOne && !o.panOne()) return; let vx = was.vx, vy = was.vy; if (Math.hypot(vx, vy) > .12) { const step = () => { vx *= .93; vy *= .93; Z.x += vx * 16; Z.y += vy * 16; const ox = Z.x, oy = Z.y; Z.apply(); if (Math.hypot(vx, vy) > .04 && (Z.x !== ox || Z.y !== oy || true)) raf = requestAnimationFrame(step) }; raf = requestAnimationFrame(step) }
+          const was = g; g = null;
+          if (!was.moved) {
+            Z._panning = false;
+            const n = performance.now();
+            if (o.dbl && o.dbl(e) && n - tapT < 320 && Math.hypot(pt[0] - tapX, pt[1] - tapY) < 34) {
+              tapT = 0; if (Z.s > 1.2) Z.zoomAt(1, pt[0], pt[1]); else Z.zoomAt(2.6, pt[0], pt[1]);
+              vp._nc = 1; Z._lastGestureEnd = n; setTimeout(() => vp._nc = 0, 80);
+            } else { tapT = n; tapX = pt[0]; tapY = pt[1]; }
+            return;
+          }
+          if (!was.canPan) { Z._panning = false; return; }
+          Z._panning = false; Z._lastGestureEnd = performance.now();
+          vp._nc = 1; setTimeout(() => vp._nc = 0, 80);
+          let vx = was.vx, vy = was.vy;
+          if (Math.hypot(vx, vy) > .12) {
+            const step = () => {
+              vx *= .93; vy *= .93; Z.x += vx * 16; Z.y += vy * 16;
+              const ox = Z.x, oy = Z.y; Z.apply();
+              if (Math.hypot(vx, vy) > .04 && (Z.x !== ox || Z.y !== oy)) raf = requestAnimationFrame(step);
+            };
+            raf = requestAnimationFrame(step);
+          }
         }
       };
       vp.addEventListener('pointerup', up, true); vp.addEventListener('pointercancel', up, true);

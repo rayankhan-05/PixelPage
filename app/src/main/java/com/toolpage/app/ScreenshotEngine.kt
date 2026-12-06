@@ -64,7 +64,7 @@ object ScreenshotEngine {
 
     fun shotCacheDir(context: Context): File = File(context.cacheDir, "shotcache").apply { mkdirs() }
 
-    private data class OcrCand(
+    internal data class OcrCand(
         val text: String,
         val x: Float,
         val y: Float,
@@ -121,24 +121,25 @@ object ScreenshotEngine {
         return max(p80, maxDelta * 0.65)
     }
 
-    private fun hasVerticalGridBetween(gray: IntArray, gw: Int, gh: Int, xLeft: Int, xRight: Int, yTop: Int, yBot: Int): Boolean {
+    internal fun hasVerticalGridBetween(gray: IntArray, gw: Int, gh: Int, xLeft: Int, xRight: Int, yTop: Int, yBot: Int): Boolean {
         if (xRight <= xLeft + 2 || gw < 8 || gh < 8) return false
         val yA = (yTop - 4).coerceIn(0, gh - 1)
         val yB = (yBot + 4).coerceIn(yA, gh - 1)
         val span = yB - yA + 1
-        if (span < 10) return false
+        if (span < 8) return false
+        val midY = (yA + yB) / 2
         for (x in (xLeft + 1) until min(gw, xRight)) {
             var colSum = 0L
             for (y in yA..yB) colSum += gray[y * gw + x]
             val meanCol = colSum.toDouble() / span
             var dev = 0
             for (y in yA..yB) {
-                if (abs(gray[y * gw + x] - meanCol) < 28.0) dev++
+                if (abs(gray[y * gw + x] - meanCol) < 26.0) dev++
             }
-            if (dev.toDouble() / span > 0.86) {
-                val nbL = gray[((yA + yB) / 2) * gw + max(0, x - 2)]
-                val nbR = gray[((yA + yB) / 2) * gw + min(gw - 1, x + 2)]
-                if (abs(meanCol - ((nbL + nbR) * 0.5)) > 26.0) return true
+            if (dev.toDouble() / span > 0.84) {
+                val nbL = gray[midY * gw + max(0, x - 3)]
+                val nbR = gray[midY * gw + min(gw - 1, x + 3)]
+                if (abs(meanCol - ((nbL + nbR) * 0.5)) > 18.0) return true
             }
         }
         return false
@@ -215,6 +216,7 @@ object ScreenshotEngine {
         gh: Int,
         offX: Float,
         offY: Float,
+        bmpScale: Float,
         invScaleX: Float,
         invScaleY: Float,
         passPriority: Int,
@@ -222,10 +224,14 @@ object ScreenshotEngine {
         outLines: MutableList<OcrCand>,
         outElems: MutableList<OcrCand>
     ) {
+        val invBmp = if (bmpScale > 0.01f) 1f / bmpScale else 1f
         fun mapRectX(v: Int): Float = (offX + v) * invScaleX
         fun mapRectY(v: Int): Float = (offY + v) * invScaleY
         fun mapDimX(v: Int): Float = v * invScaleX
         fun mapDimY(v: Int): Float = v * invScaleY
+        fun grayX(v: Int): Int = ((offX + v) * invBmp).roundToInt()
+        fun grayY(v: Int): Int = ((offY + v) * invBmp).roundToInt()
+        fun grayD(v: Int): Int = max(1, (v * invBmp).roundToInt())
 
         for (block in visionText.textBlocks) {
             val br = block.boundingBox
@@ -236,8 +242,8 @@ object ScreenshotEngine {
                 val bh = max(2f, mapDimY(br.height()))
                 val c = measureInkContrast(
                     gray, gw, gh,
-                    (offX + br.left).roundToInt(), (offY + br.top).roundToInt(),
-                    br.width(), br.height()
+                    grayX(br.left), grayY(br.top),
+                    grayD(br.width()), grayD(br.height())
                 )
                 outBlocks.add(OcrCand(block.text.trim(), bx, by, bw, bh, 0.0, 0.8, c, block.recognizedLanguage, passPriority))
             }
@@ -250,15 +256,15 @@ object ScreenshotEngine {
                     if (tx.isEmpty()) continue
                     val lc = measureInkContrast(
                         gray, gw, gh,
-                        (offX + lr.left).roundToInt(), (offY + lr.top).roundToInt(),
-                        lr.width(), lr.height()
+                        grayX(lr.left), grayY(lr.top),
+                        grayD(lr.width()), grayD(lr.height())
                     )
                     if (lc < 16.0) continue
                     outLines.add(OcrCand(tx, mapRectX(lr.left), mapRectY(lr.top), max(2f, mapDimX(lr.width())), max(2f, mapDimY(lr.height())), line.angle.toDouble(), line.confidence.toDouble(), lc, "", passPriority))
                     continue
                 }
 
-                // Measure contrast of each element inside line to drop faint watermark artifacts (e.g. "Ye" beside "18")
+                // Measure contrast of each element inside line to drop faint watermark artifacts
                 data class ElInfo(val rect: Rect, val text: String, val angle: Double, val conf: Double, val contrast: Double)
                 val elInfos = ArrayList<ElInfo>(rawElems.size)
                 var maxElContrast = 0.0
@@ -268,14 +274,13 @@ object ScreenshotEngine {
                     if (txt.isEmpty()) continue
                     val ec = measureInkContrast(
                         gray, gw, gh,
-                        (offX + er.left).roundToInt(), (offY + er.top).roundToInt(),
-                        er.width(), er.height()
+                        grayX(er.left), grayY(er.top),
+                        grayD(er.width()), grayD(er.height())
                     )
                     if (ec > maxElContrast) maxElContrast = ec
                     elInfos.add(ElInfo(er, txt, el.angle.toDouble(), el.confidence.toDouble(), ec))
                 }
                 val keptElems = elInfos.filter { el ->
-                    // Filter faint watermark words merged with dark ink OR super-faint noise
                     !(maxElContrast >= 50.0 && el.contrast < 34.0 && el.contrast < maxElContrast * 0.45) && el.contrast >= 15.0
                 }
                 if (keptElems.isEmpty()) continue
@@ -323,13 +328,13 @@ object ScreenshotEngine {
                         val prev = seg.last()
                         val gap = item.rect.left - prev.rect.right
                         val elH = max(prev.rect.height(), item.rect.height())
-                        val gridSep = gap >= 4 && hasVerticalGridBetween(
+                        val gridSep = gap >= 2 && hasVerticalGridBetween(
                             gray, gw, gh,
-                            (offX + prev.rect.right).roundToInt(), (offX + item.rect.left).roundToInt(),
-                            (offY + min(prev.rect.top, item.rect.top)).roundToInt(),
-                            (offY + max(prev.rect.bottom, item.rect.bottom)).roundToInt()
+                            grayX(prev.rect.right), grayX(item.rect.left),
+                            grayY(min(prev.rect.top, item.rect.top)),
+                            grayY(max(prev.rect.bottom, item.rect.bottom))
                         )
-                        if (gap > max(elH * 1.45, 22.0) || gridSep) flushSeg()
+                        if (gap > max(elH * 1.35, 18.0 * bmpScale) || gridSep) flushSeg()
                     }
                     seg.add(item)
                 }
@@ -338,14 +343,14 @@ object ScreenshotEngine {
         }
     }
 
-    private fun dedupeCands(cands: List<OcrCand>, maxHFrac: Float, origH: Int): List<OcrCand> {
-        // Prefer clean passPriority (0 = original resolution pass), then higher contrast/confidence & reasonable size
+    internal fun dedupeCands(cands: List<OcrCand>, maxHFrac: Float, origH: Int): List<OcrCand> {
+        // Prefer clean passPriority (0 = original resolution pass), then higher contrast/confidence & complete text
         val sorted = cands
             .filter { it.text.isNotBlank() && it.w >= 2f && it.h >= 4f && it.h <= origH * maxHFrac }
             .sortedWith(
                 compareBy<OcrCand> { it.passPriority }
                     .thenByDescending { it.contrast + it.conf * 30.0 }
-                    .thenBy { it.w * it.h }
+                    .thenByDescending { it.text.length }
             )
         val out = ArrayList<OcrCand>(sorted.size)
         for (c in sorted) {
@@ -353,7 +358,12 @@ object ScreenshotEngine {
             for (kept in out) {
                 val iou = candIoU(c, kept)
                 val cov = candMinCover(c, kept)
-                if (iou >= 0.42 || cov >= 0.72) {
+                val ix = max(0f, min(c.x + c.w, kept.x + kept.w) - max(c.x, kept.x))
+                val iy = max(0f, min(c.y + c.h, kept.y + kept.h) - max(c.y, kept.y))
+                val minW = max(1f, min(c.w, kept.w))
+                val minH = max(1f, min(c.h, kept.h))
+                val sameBandHorizDup = (iy / minH) >= 0.55f && (ix / minW) >= 0.44f
+                if (iou >= 0.34 || cov >= 0.56 || sameBandHorizDup) {
                     dup = true
                     break
                 }
@@ -407,7 +417,7 @@ object ScreenshotEngine {
         return try {
             // Pass 1: Full original frame
             val vt1 = Tasks.await(recognizer.process(InputImage.fromBitmap(bmp, 0)))
-            ingestMlKitResult(vt1, gray, bw, bh, 0f, 0f, sx, sy, 0, allBlocks, allLines, allElems)
+            ingestMlKitResult(vt1, gray, bw, bh, 0f, 0f, 1f, sx, sy, 0, allBlocks, allLines, allElems)
 
             // Pass 2: Overlapping tiles with OpenCV CLAHE + cubic upscale for dense tables, small fonts & colored UI
             val cols = if (bw >= 900) 2 else 1
@@ -436,7 +446,7 @@ object ScreenshotEngine {
                             val vtTile = Tasks.await(recognizer.process(InputImage.fromBitmap(enhTile, 0)))
                             ingestMlKitResult(
                                 vtTile, gray, bw, bh,
-                                tx0 * tileScale, ty0 * tileScale,
+                                tx0 * tileScale, ty0 * tileScale, tileScale,
                                 sx / tileScale, sy / tileScale,
                                 1,
                                 allBlocks, allLines, allElems
@@ -593,8 +603,9 @@ object ScreenshotEngine {
                 val maskMat = Mat(h, w, CvType.CV_8UC1)
                 maskMat.put(0, 0, maskBytes)
 
-                // Dilate mask across anti-aliased glyph halos while strictly protecting table grid lines
-                val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(5.0, 5.0))
+                // Dilate mask across anti-aliased glyph halos while strictly protecting continuous grid lines
+                val dilK = if (radiusPx >= 4.2) 5.0 else 3.0
+                val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(dilK, dilK))
                 val maskDil = Mat()
                 Imgproc.dilate(maskMat, maskDil, kernel)
 
@@ -606,7 +617,7 @@ object ScreenshotEngine {
                 maskDil.put(0, 0, dilArr)
 
                 val dstRgb = Mat()
-                val rad = radiusPx.coerceIn(2.6, 8.0)
+                val rad = radiusPx.coerceIn(3.0, 9.0)
                 val flag = if (method.equals("ns", ignoreCase = true)) Photo.INPAINT_NS else Photo.INPAINT_TELEA
                 Photo.inpaint(rgb, maskDil, dstRgb, rad, flag)
 
@@ -658,103 +669,140 @@ object ScreenshotEngine {
         val bgTop = parseHexRgb(bgHex, intArrayOf(255, 255, 255))
         val bgBot = parseHexRgb(bg2Hex, bgTop)
 
-        val topRow = Array(w) { x ->
-            val p = px[x]
-            intArrayOf(Color.red(p), Color.green(p), Color.blue(p))
-        }
-        val botRow = Array(w) { x ->
-            val p = px[(h - 1) * w + x]
-            intArrayOf(Color.red(p), Color.green(p), Color.blue(p))
-        }
-
-        var topErr = 0.0
-        var botErr = 0.0
-        for (x in 0 until w) {
-            topErr += hypot((topRow[x][0] - bgTop[0]).toDouble(), hypot((topRow[x][1] - bgTop[1]).toDouble(), (topRow[x][2] - bgTop[2]).toDouble()))
-            botErr += hypot((botRow[x][0] - bgBot[0]).toDouble(), hypot((botRow[x][1] - bgBot[1]).toDouble(), (botRow[x][2] - bgBot[2]).toDouble()))
-        }
-        val perimTrusted = (topErr / max(1, w)) < 54.0 && (botErr / max(1, w)) < 54.0
         val bgMidR = (bgTop[0] + bgBot[0]) * 0.5
         val bgMidG = (bgTop[1] + bgBot[1]) * 0.5
         val bgMidB = (bgTop[2] + bgBot[2]) * 0.5
-        val fgDist = max(40.0, hypot((fg[0] - bgMidR), hypot(fg[1] - bgMidG, fg[2] - bgMidB)))
-        val thr = (fgDist * 0.18).coerceIn(16.0, 42.0)
+        val fgDist = max(36.0, hypot((fg[0] - bgMidR), hypot(fg[1] - bgMidG, fg[2] - bgMidB)))
+        val thr = (fgDist * 0.16).coerceIn(14.0, 42.0)
 
-        val padX = max(2, min(6, (w * 0.03).roundToInt()))
-        val padY = max(2, min(5, (h * 0.06).roundToInt()))
+        val fgLum = 0.299 * fg[0] + 0.587 * fg[1] + 0.114 * fg[2]
+        val bgLum = 0.299 * bgMidR + 0.587 * bgMidG + 0.114 * bgMidB
+        val darkInkOnLight = fgLum <= bgLum
 
-        // Detect continuous straight table/card grid lines spanning across BOTH outer edges (>=90% coverage)
-        // so vertical letter stems like '1', 'I', 'l' inside padding are never protected as borders!
-        val rowHit = IntArray(h)
-        val colHit = IntArray(w)
+        val padX = max(1, min(3, (w * 0.02).roundToInt()))
+        val padY = max(1, min(3, (h * 0.04).roundToInt()))
+
+        // Measure row/column line continuity relative to immediate neighbors so table borders/rules stay intact
         val dPx = DoubleArray(w * h)
-        for (y in 0 until h) {
-            val ty = y.toDouble() / max(1, h - 1)
-            for (x in 0 until w) {
-                val c = px[y * w + x]
-                val r = Color.red(c); val g = Color.green(c); val b = Color.blue(c)
-                val dBg = hypot(r - bgMidR, hypot(g - bgMidG, b - bgMidB))
-                val dPerim = if (perimTrusted) {
-                    val pr = topRow[x][0] * (1.0 - ty) + botRow[x][0] * ty
-                    val pg = topRow[x][1] * (1.0 - ty) + botRow[x][1] * ty
-                    val pb = topRow[x][2] * (1.0 - ty) + botRow[x][2] * ty
-                    max(abs(r - pr), max(abs(g - pg), abs(b - pb)))
-                } else 0.0
-                val dv = max(dBg, dPerim)
-                dPx[y * w + x] = dv
-                if (dv > thr * 0.90) {
-                    rowHit[y]++
-                    colHit[x]++
-                }
-            }
+        val lumArr = DoubleArray(w * h)
+        for (i in px.indices) {
+            val c = px[i]
+            val r = Color.red(c); val g = Color.green(c); val b = Color.blue(c)
+            lumArr[i] = 0.299 * r + 0.587 * g + 0.114 * b
+            dPx[i] = hypot(r - bgMidR, hypot(g - bgMidG, b - bgMidB))
         }
+
         for (y in 0 until h) {
-            val endL = (0 until padX).any { x -> dPx[y * w + x] > thr * 0.85 }
-            val endR = (max(0, w - padX) until w).any { x -> dPx[y * w + x] > thr * 0.85 }
-            if (endL && endR && rowHit[y] >= (w * 0.88).roundToInt()) {
+            val upY = max(0, y - 3)
+            val dnY = min(h - 1, y + 3)
+            var spanSum = 0.0
+            for (x in 0 until w) spanSum += lumArr[y * w + x]
+            val meanY = spanSum / max(1, w)
+            var consistentLine = 0
+            for (x in 0 until w) {
+                val lv = lumArr[y * w + x]
+                val nb = (lumArr[upY * w + x] + lumArr[dnY * w + x]) * 0.5
+                if (abs(lv - meanY) < 22.0 && abs(lv - nb) > 18.0) consistentLine++
+            }
+            if (consistentLine >= (w * 0.85).roundToInt()) {
                 for (x in 0 until w) gridProtectOut[y * w + x] = 1
             }
         }
         for (x in 0 until w) {
-            val endT = (0 until padY).any { y -> dPx[y * w + x] > thr * 0.85 }
-            val endB = (max(0, h - padY) until h).any { y -> dPx[y * w + x] > thr * 0.85 }
-            if (endT && endB && colHit[x] >= (h * 0.88).roundToInt()) {
+            val lfX = max(0, x - 3)
+            val rtX = min(w - 1, x + 3)
+            var spanSum = 0.0
+            for (y in 0 until h) spanSum += lumArr[y * w + x]
+            val meanX = spanSum / max(1, h)
+            var consistentLine = 0
+            for (y in 0 until h) {
+                val lv = lumArr[y * w + x]
+                val nb = (lumArr[y * w + lfX] + lumArr[y * w + rtX]) * 0.5
+                if (abs(lv - meanX) < 22.0 && abs(lv - nb) > 18.0) consistentLine++
+            }
+            if (consistentLine >= (h * 0.85).roundToInt()) {
                 for (y in 0 until h) gridProtectOut[y * w + x] = 1
             }
         }
 
-        // Combine OpenCV local adaptive threshold with color distance so watermarks behind dark ink are not wiped
-        val adaptArr = if (ensureOpenCv() && w >= 12 && h >= 12) {
+        // OpenCV multi-cue stroke segmentation: morphological BlackHat/TopHat + local adaptive threshold
+        var adaptArr: ByteArray? = null
+        var morphArr: ByteArray? = null
+        if (ensureOpenCv() && w >= 12 && h >= 12) {
             try {
                 val rgba = Mat()
                 Utils.bitmapToMat(src, rgba)
                 val grayMat = Mat()
                 Imgproc.cvtColor(rgba, grayMat, Imgproc.COLOR_RGBA2GRAY)
+
                 val blk = ((min(w, h) * 0.65).roundToInt() or 1).coerceIn(11, 51)
-                val fgLum = 0.299 * fg[0] + 0.587 * fg[1] + 0.114 * fg[2]
-                val bgLum = 0.299 * bgMidR + 0.587 * bgMidG + 0.114 * bgMidB
-                val tType = if (fgLum < bgLum) Imgproc.THRESH_BINARY_INV else Imgproc.THRESH_BINARY
+                val tType = if (darkInkOnLight) Imgproc.THRESH_BINARY_INV else Imgproc.THRESH_BINARY
                 val bin = Mat()
-                Imgproc.adaptiveThreshold(grayMat, bin, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, tType, blk, 7.0)
-                ByteArray(w * h).also { bin.get(0, 0, it); rgba.release(); grayMat.release(); bin.release() }
-            } catch (_: Throwable) { null }
-        } else null
+                Imgproc.adaptiveThreshold(grayMat, bin, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, tType, blk, 6.0)
+                adaptArr = ByteArray(w * h).also { bin.get(0, 0, it) }
+
+                val mSz = ((min(w, h) * 0.34).roundToInt() or 1).coerceIn(7, 21).toDouble()
+                val mKer = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(mSz, mSz))
+                val morph = Mat()
+                val mOp = if (darkInkOnLight) Imgproc.MORPH_BLACKHAT else Imgproc.MORPH_TOPHAT
+                Imgproc.morphologyEx(grayMat, morph, mOp, mKer)
+                val mThr = Mat()
+                Imgproc.threshold(morph, mThr, max(16.0, fgDist * 0.14).coerceAtMost(48.0), 255.0, Imgproc.THRESH_BINARY)
+                morphArr = ByteArray(w * h).also { mThr.get(0, 0, it) }
+
+                rgba.release(); grayMat.release(); bin.release(); mKer.release(); morph.release(); mThr.release()
+            } catch (_: Throwable) { }
+        }
 
         var count = 0
+        val yMin = min(padY, 1)
+        val yMax = max(yMin + 1, h - yMin)
+        val xMin = min(padX, 1)
+        val xMax = max(xMin + 1, w - xMin)
+        val vx = fg[0] - bgMidR
+        val vy = fg[1] - bgMidG
+        val vz = fg[2] - bgMidB
+        val vLen2 = max(1.0, vx * vx + vy * vy + vz * vz)
 
-        for (y in padY until h - padY) {
-            for (x in padX until w - padX) {
+        for (y in yMin until yMax) {
+            for (x in xMin until xMax) {
                 val idx = y * w + x
                 if (gridProtectOut[idx].toInt() != 0) continue
                 val c = px[idx]
                 val r = Color.red(c); val g = Color.green(c); val b = Color.blue(c)
-                val dv = dPx[idx]
-                val dBg = hypot(r - bgMidR, hypot(g - bgMidG, b - bgMidB))
+                val dBg = dPx[idx]
                 val dFg = hypot((r - fg[0]).toDouble(), hypot((g - fg[1]).toDouble(), (b - fg[2]).toDouble()))
-                val adaptHit = adaptArr == null || adaptArr[idx].toInt() != 0 || dFg < fgDist * 0.55
-                if (adaptHit && dFg < dBg * 1.45 && dv > thr) {
+                val adaptHit = adaptArr == null || adaptArr[idx].toInt() != 0
+                val morphHit = morphArr != null && morphArr[idx].toInt() != 0
+
+                val dr0 = r - bgMidR; val dg0 = g - bgMidG; val db0 = b - bgMidB
+                val tRamp = (dr0 * vx + dg0 * vy + db0 * vz) / vLen2
+                val perp = hypot(dr0 - tRamp * vx, hypot(dg0 - tRamp * vy, db0 - tRamp * vz))
+                val onGlyphRamp = tRamp in 0.14..1.25 && perp <= max(32.0, fgDist * 0.24)
+
+                // Match text color/anti-aliased ramp OR local stroke extraction while avoiding erasing unrelated shapes
+                val strongFgMatch = dFg < max(52.0, fgDist * 0.45) && (adaptHit || morphHit || dFg < dBg * 1.25)
+                val localStrokeMatch = morphHit && adaptHit && (dFg < fgDist * 0.72 || abs(lumArr[idx] - fgLum) < abs(lumArr[idx] - bgLum) * 1.45)
+                val uniformBgDelta = adaptHit && dFg < dBg * 1.65 && dBg > thr
+                if (strongFgMatch || onGlyphRamp || localStrokeMatch || uniformBgDelta) {
                     maskOut[idx] = 255.toByte()
                     count++
+                }
+            }
+        }
+
+        // Last-resort safety: if strict pass missed low-contrast text, fall back to pure morphological/adaptive stroke mask
+        if (count == 0 && (morphArr != null || adaptArr != null)) {
+            for (y in 1 until h - 1) {
+                for (x in 1 until w - 1) {
+                    val idx = y * w + x
+                    if (gridProtectOut[idx].toInt() != 0) continue
+                    val hit = (morphArr != null && morphArr[idx].toInt() != 0) ||
+                        (adaptArr != null && adaptArr[idx].toInt() != 0 && dPx[idx] > 14.0)
+                    if (hit) {
+                        maskOut[idx] = 255.toByte()
+                        count++
+                    }
                 }
             }
         }

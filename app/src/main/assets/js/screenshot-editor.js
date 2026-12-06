@@ -651,6 +651,29 @@
     return [cx + (px - cx) * c - (py - cy) * s, cy + (px - cx) * s + (py - cy) * c];
   }
 
+  let _pairSeq = 1;
+  function cloneAnnotObjs(objs) {
+    const byOrig = new Map();
+    const out = (objs || []).map(x => {
+      const c = { ...x };
+      if (x._ref) c._ref = { ...x._ref };
+      if (x._preEdit) c._preEdit = { ...x._preEdit };
+      if (x.pts) c.pts = x.pts.map(p => [...p]);
+      byOrig.set(x, c);
+      return c;
+    });
+    const byPair = new Map();
+    for (const c of out) {
+      if (c.t === 'patch' && c._pairId) byPair.set(c._pairId, c);
+    }
+    for (const c of out) {
+      if (c._patch) {
+        c._patch = byOrig.get(c._patch) || (c._pairId && byPair.get(c._pairId)) || c._patch;
+      }
+    }
+    return out;
+  }
+
   // ---- Pro Canvas Annotator (handles shapes, blur, pixelate, arrows, stickers, rich text, repair, crop/perspective/lasso) ----
   function createProAnnot(cv, uw, uh, drawBg) {
     const A = {
@@ -662,17 +685,20 @@
       shape: 'rect', _dt: 'pen',
       blurStrength: 18, pixSize: 16, blurMode: 'box', pixMode: 'box',
       hideChrome: false, lassoPts: null, perspPts: null,
-      cropAspect: 0 // 0 = free
+      cropAspect: 0, // 0 = free
+      _selRegion: null
     };
 
     const g = () => cv.getContext('2d');
     A.k = () => cv.width / A.uw;
-    A.snap = () => ({ o: window.clone ? window.clone(A.objs) : A.objs.map(x => ({ ...x })), e: A.ex && A.ex.get() });
+    A.snap = () => ({ o: cloneAnnotObjs(A.objs), e: A.ex && A.ex.get() });
     A.push = () => { A.hist.push(A.snap()); if (A.hist.length > 45) A.hist.shift(); A.fut = []; };
     const rs = (s) => {
-      A.objs = (s.o || []).map(x => ({ ...x }));
+      A.objs = cloneAnnotObjs(s.o || []);
       if (A.ex) A.ex.set(s.e);
       A.sel = null;
+      A._selRegion = null;
+      A._tapFlash = null;
       A.draw();
       A.on && A.on();
     };
@@ -682,9 +708,11 @@
     A.delSel = () => {
       if (!A.sel) return;
       A.push();
-      const p0 = A.sel._patch;
-      A.objs = A.objs.filter(o => o !== A.sel && o !== p0);
+      const s0 = A.sel;
+      const p0 = s0._patch;
+      A.objs = A.objs.filter(o => o !== s0 && o !== p0 && (!s0._pairId || o._pairId !== s0._pairId));
       A.sel = null;
+      A._selRegion = null;
       A.draw();
       A.on && A.on();
     };
@@ -722,8 +750,16 @@
         }
         case 'arrow': case 'darrow': case 'line': case 'dline':
           return [Math.min(o.x, o.x2), Math.min(o.y, o.y2), Math.max(8, Math.abs(o.x2 - o.x)), Math.max(8, Math.abs(o.y2 - o.y))];
-        case 'text':
-          return [o.x, o.y, o._w || o.size * 2.5, o._h || o.size * 1.25];
+        case 'text': {
+          const vw = o._w || o.size * 2.5;
+          const vh = o._h || o.size * 1.25;
+          const al = o.align || 'left';
+          const refW = (o._ref && o._ref.w) ? o._ref.w : vw;
+          let vx = o.x;
+          if (al === 'center') vx = o.x + refW * 0.5 - vw * 0.5;
+          else if (al === 'right') vx = o.x + refW - vw;
+          return [vx, o.y, vw, vh];
+        }
         case 'st':
           return [o.x, o.y, o.s * 1.15, o.s * 1.2];
         default:
@@ -1074,20 +1110,20 @@
         x.restore();
       }
 
-      // Subtle transient highlight ONLY on active tapped region (no permanent cluttered OCR boxes!)
+      // Highlight ONLY the active selected/editing OCR region or selected object
       if (A._tapFlash && A._tapFlash.w > 2 && A._tapFlash.h > 2) {
         const tf = A._tapFlash;
         x.save();
-        x.strokeStyle = 'rgba(79, 134, 255, 0.85)';
+        x.strokeStyle = 'rgba(79, 134, 255, 0.92)';
         x.fillStyle = 'rgba(47, 107, 255, 0.14)';
-        x.lineWidth = 1.6 * m;
+        x.lineWidth = 1.8 * m;
         x.fillRect(tf.x * k, tf.y * k, tf.w * k, tf.h * k);
         x.strokeRect(tf.x * k, tf.y * k, tf.w * k, tf.h * k);
         x.restore();
       }
 
-      // Reference-style glowing dashed blue selection box + 8 circular handles + top rotation handle!
-      if (A.sel && A.tool === 'select') {
+      // Reference-style glowing dashed blue selection box + handles (visible in both 'select' AND active 'region' text selection)
+      if (A.sel && (A.tool === 'select' || (A.tool === 'region' && A.sel.t === 'text'))) {
         const s = A.sel;
         x.save();
         if (s.t === 'arrow' || s.t === 'darrow' || s.t === 'line' || s.t === 'dline') {
@@ -1107,22 +1143,31 @@
           x.strokeStyle = '#4f86ff'; x.lineWidth = 1.8 * m; x.setLineDash([6 * m, 5 * m]);
           x.strokeRect(x0, y0, ww, hh);
           x.setLineDash([]);
-          // Rotation stalk + top handle
-          const rotY = y0 - 24 * m;
-          x.beginPath(); x.moveTo(x0 + ww / 2, y0); x.lineTo(x0 + ww / 2, rotY); x.stroke();
-          drawHandle(x, x0 + ww / 2, rotY, m, '#30d158', '#ffffff');
-          // 8 corner + edge midpoint handles matching reference
-          const hs = [
-            [x0, y0], [x0 + ww / 2, y0], [x0 + ww, y0],
-            [x0 + ww, y0 + hh / 2], [x0 + ww, y0 + hh],
-            [x0 + ww / 2, y0 + hh], [x0, y0 + hh], [x0, y0 + hh / 2]
-          ];
-          hs.forEach(([hx, hy]) => drawHandle(x, hx, hy, m));
+          if (A.tool === 'select') {
+            // Rotation stalk + top handle + 8 resize handles
+            const rotY = y0 - 24 * m;
+            x.beginPath(); x.moveTo(x0 + ww / 2, y0); x.lineTo(x0 + ww / 2, rotY); x.stroke();
+            drawHandle(x, x0 + ww / 2, rotY, m, '#30d158', '#ffffff');
+            const hs = [
+              [x0, y0], [x0 + ww / 2, y0], [x0 + ww, y0],
+              [x0 + ww, y0 + hh / 2], [x0 + ww, y0 + hh],
+              [x0 + ww / 2, y0 + hh], [x0, y0 + hh], [x0, y0 + hh / 2]
+            ];
+            hs.forEach(([hx, hy]) => drawHandle(x, hx, hy, m));
+          } else {
+            // In Edit Existing (OCR) mode, draw subtle corner markers so text remains crisp and unobstructed
+            [[x0, y0], [x0 + ww, y0], [x0 + ww, y0 + hh], [x0, y0 + hh]].forEach(([hx, hy]) =>
+              drawHandle(x, hx, hy, m * 0.72, '#2f6bff', '#ffffff')
+            );
+          }
         }
         x.restore();
       }
     };
 
+    const TOUCH_SLOP_PX = 9;
+    const LONG_PRESS_MS = 420;
+    const capturePtr = id => { try { cv.setPointerCapture(id); } catch (_) { } };
     const pt = e => {
       const r = cv.getBoundingClientRect();
       return [(e.clientX - r.left) * A.uw / Math.max(1, r.width), (e.clientY - r.top) * A.uh / Math.max(1, r.height)];
@@ -1130,32 +1175,93 @@
     const tol = () => 12 * A.uw / Math.max(1, cv.getBoundingClientRect().width);
     let dr = null;
 
+    function cancelPendingDrag() {
+      if (!dr) return;
+      if (dr.lpTimer) { clearTimeout(dr.lpTimer); dr.lpTimer = null; }
+      if (dr.m === 'pen' && dr.o && dr.o.kind !== 'repair') {
+        A.objs = A.objs.filter(q => q !== dr.o);
+        if (A.hist.length) A.hist.pop();
+      }
+      dr = null;
+      A.tmp = null;
+      A.tmpBrush = null;
+      A.draw();
+    }
+
+    // Allows PanZoom to query at pointerdown whether Annot owns dragging a selected object/handle vs panning the image
+    A.shouldOwnPointer = (e) => {
+      if (!A.active || !e) return false;
+      const t = A.tool;
+      if (['pen', 'pencil', 'brush', 'marker', 'hl', 'repair', 'blurbrush', 'pixbrush', 'eraser', 'rect', 'frect', 'rrect', 'ell', 'arrow', 'darrow', 'line', 'dline', 'blur', 'pixelate', 'patch', 'crop', 'lasso', 'persp'].includes(t)) {
+        return true;
+      }
+      const [px, py] = pt(e);
+      const T = tol();
+      if (t === 'select') {
+        if (A.sel) {
+          const s = A.sel;
+          if (s.t === 'arrow' || s.t === 'darrow' || s.t === 'line' || s.t === 'dline') {
+            if (Math.hypot(px - s.x, py - s.y) < T * 2.0 || Math.hypot(px - s.x2, py - s.y2) < T * 2.0) return true;
+          } else {
+            const [a, b, w, h] = bb(s);
+            const cx = a + w / 2, cy = b + h / 2;
+            const [lx, ly] = s.rot ? rotPoint(px, py, cx, cy, -s.rot * Math.PI / 180) : [px, py];
+            const rotHandleY = b - (24 * A.uw / Math.max(1, cv.getBoundingClientRect().width));
+            if (Math.hypot(lx - cx, ly - rotHandleY) < T * 2.0) return true;
+            const cPts = [[a + w, b + h], [a + w, b], [a, b + h], [a, b], [a + w, cy], [a, cy], [cx, b + h], [cx, b]];
+            if (cPts.some(([hx, hy]) => Math.hypot(lx - hx, ly - hy) < T * 2.0)) return true;
+          }
+        }
+        return !!(A.sel && hit(A.sel, px, py, T));
+      }
+      if (t === 'region') {
+        return !!(A.sel && A.sel.t === 'text' && hit(A.sel, px, py, T * 0.8));
+      }
+      return false;
+    };
+
     cv.onpointerdown = e => {
-      if (!A.active || (window.PTR && PTR.size > 1)) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (window.PTR && PTR.size > 1) { cancelPendingDrag(); return; }
       const [px, py] = pt(e), t = A.tool;
-      cv.setPointerCapture(e.pointerId);
       dr = null;
       const T = tol();
 
+      // In Pan mode (A.active === false), allow tap/long-press detection to enter text editing without owning drag/pan
+      if (!A.active) {
+        const lpTimer = setTimeout(() => {
+          if (dr && dr.id === e.pointerId && !dr.moved && dr.maxScr <= TOUCH_SLOP_PX && !(window.PTR && PTR.size > 1)) {
+            dr.lpFired = true;
+            try { navigator.vibrate && navigator.vibrate(12); } catch (_) { }
+            A.onlongpress && A.onlongpress(dr.sx, dr.sy);
+          }
+        }, LONG_PRESS_MS);
+        dr = { m: 'passive', id: e.pointerId, sx: px, sy: py, cX0: e.clientX, cY0: e.clientY, maxScr: 0, moved: 0, lpFired: false, lpTimer };
+        return;
+      }
+
       if (t === 'persp' && A.perspPts) {
+        capturePtr(e.pointerId);
         let best = -1, bestD = T * 2.5;
         A.perspPts.forEach(([nx, ny], idx) => {
           const d = Math.hypot(nx * A.uw - px, ny * A.uh - py);
           if (d < bestD) { bestD = d; best = idx; }
         });
-        if (best >= 0) dr = { m: 'persp', idx: best };
+        if (best >= 0) dr = { m: 'persp', id: e.pointerId, idx: best, cX0: e.clientX, cY0: e.clientY, maxScr: 0 };
         return;
       }
 
       if (t === 'lasso') {
+        capturePtr(e.pointerId);
         A.lassoPts = [[px, py]];
         A.lassoClosed = false;
-        dr = { m: 'lasso' };
+        dr = { m: 'lasso', id: e.pointerId, cX0: e.clientX, cY0: e.clientY, maxScr: 0 };
         A.draw();
         return;
       }
 
       if (t === 'crop') {
+        capturePtr(e.pointerId);
         if (A.tmp && A.tmp.w > 4 && A.tmp.h > 4) {
           const r = A.tmp;
           const handles = [
@@ -1165,16 +1271,16 @@
           ];
           const hitH = handles.find(([, hx, hy]) => Math.hypot(px - hx, py - hy) <= T * 2.0);
           if (hitH) {
-            dr = { m: 'croph', h: hitH[0], r0: { ...r }, sx: px, sy: py };
+            dr = { m: 'croph', id: e.pointerId, h: hitH[0], r0: { ...r }, sx: px, sy: py, cX0: e.clientX, cY0: e.clientY, maxScr: 0 };
             return;
           }
           if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) {
-            dr = { m: 'cropmv', r0: { ...r }, sx: px, sy: py };
+            dr = { m: 'cropmv', id: e.pointerId, r0: { ...r }, sx: px, sy: py, cX0: e.clientX, cY0: e.clientY, maxScr: 0 };
             return;
           }
         }
         A.tmp = { x: px, y: py, w: 0, h: 0 };
-        dr = { m: 'cropnew', sx: px, sy: py };
+        dr = { m: 'cropnew', id: e.pointerId, sx: px, sy: py, cX0: e.clientX, cY0: e.clientY, maxScr: 0 };
         return;
       }
 
@@ -1182,16 +1288,17 @@
         if (A.sel) {
           const s = A.sel;
           if (s.t === 'arrow' || s.t === 'darrow' || s.t === 'line' || s.t === 'dline') {
-            if (Math.hypot(px - s.x, py - s.y) < T * 2.0) { A.push(); dr = { m: 'end1', o: s }; return; }
-            if (Math.hypot(px - s.x2, py - s.y2) < T * 2.0) { A.push(); dr = { m: 'end2', o: s }; return; }
+            if (Math.hypot(px - s.x, py - s.y) < T * 2.0) { capturePtr(e.pointerId); A.push(); dr = { m: 'end1', id: e.pointerId, o: s, cX0: e.clientX, cY0: e.clientY, maxScr: 0 }; return; }
+            if (Math.hypot(px - s.x2, py - s.y2) < T * 2.0) { capturePtr(e.pointerId); A.push(); dr = { m: 'end2', id: e.pointerId, o: s, cX0: e.clientX, cY0: e.clientY, maxScr: 0 }; return; }
           } else {
             const [a, b, w, h] = bb(s);
             const cx = a + w / 2, cy = b + h / 2;
             const [lx, ly] = s.rot ? rotPoint(px, py, cx, cy, -s.rot * Math.PI / 180) : [px, py];
             const rotHandleY = b - (24 * A.uw / Math.max(1, cv.getBoundingClientRect().width));
             if (Math.hypot(lx - cx, ly - rotHandleY) < T * 2.0) {
+              capturePtr(e.pointerId);
               A.push();
-              dr = { m: 'rot', o: s, cx, cy };
+              dr = { m: 'rot', id: e.pointerId, o: s, cx, cy, cX0: e.clientX, cY0: e.clientY, maxScr: 0 };
               return;
             }
             const cPts = [
@@ -1200,25 +1307,49 @@
             ];
             const hitC = cPts.find(([, hx, hy]) => Math.hypot(lx - hx, ly - hy) < T * 2.0);
             if (hitC) {
+              capturePtr(e.pointerId);
               A.push();
-              dr = { m: 'rs', o: s, h: hitC[0], b0: [a, b, w, h], sz0: s.size || s.s, lx0: lx, ly0: ly };
+              dr = { m: 'rs', id: e.pointerId, o: s, h: hitC[0], b0: [a, b, w, h], sz0: s.size || s.s, lx0: lx, ly0: ly, cX0: e.clientX, cY0: e.clientY, maxScr: 0 };
               return;
             }
           }
         }
-        const o = [...A.objs].reverse().find(obj => hit(obj, px, py, T));
+        const o = [...A.objs].reverse().find(obj => obj.t !== 'patch' && hit(obj, px, py, T));
         const was = o && o === A.sel;
-        A.sel = o || null;
         if (o) {
+          capturePtr(e.pointerId);
+          A.sel = o;
           A.push();
-          dr = { m: 'mv', lx: px, ly: py, edit: was && o.t === 'text', moved: 0 };
+          const lpTimer = setTimeout(() => {
+            if (dr && dr.id === e.pointerId && !dr.moved && dr.maxScr <= TOUCH_SLOP_PX && o.t === 'text') {
+              dr.lpFired = true;
+              try { navigator.vibrate && navigator.vibrate(12); } catch (_) { }
+              A.hist.pop();
+              dr = null;
+              A.onlongpress && A.onlongpress(px, py);
+            }
+          }, LONG_PRESS_MS);
+          dr = { m: 'mv', id: e.pointerId, lx: px, ly: py, sx: px, sy: py, edit: was && o.t === 'text', moved: 0, cX0: e.clientX, cY0: e.clientY, maxScr: 0, lpTimer, lpFired: false };
+          A.draw();
+          A.on && A.on();
+        } else {
+          const hadSel = !!A.sel;
+          A.sel = null;
+          if (hadSel) { A.draw(); A.on && A.on(); }
+          const lpTimer = setTimeout(() => {
+            if (dr && dr.id === e.pointerId && !dr.moved && dr.maxScr <= TOUCH_SLOP_PX && !(window.PTR && PTR.size > 1)) {
+              dr.lpFired = true;
+              try { navigator.vibrate && navigator.vibrate(12); } catch (_) { }
+              A.onlongpress && A.onlongpress(dr.sx, dr.sy);
+            }
+          }, LONG_PRESS_MS);
+          dr = { m: 'passive', id: e.pointerId, sx: px, sy: py, cX0: e.clientX, cY0: e.clientY, maxScr: 0, moved: 0, lpTimer, lpFired: false };
         }
-        A.draw();
-        A.on && A.on();
         return;
       }
 
       if (['pen', 'pencil', 'brush', 'marker', 'hl', 'repair', 'blurbrush', 'pixbrush'].includes(t)) {
+        capturePtr(e.pointerId);
         const kd = t === 'hl' ? 'marker' : t;
         const o = {
           t: 'pen',
@@ -1232,19 +1363,21 @@
         };
         if (kd === 'brush') o.ws = [A.lw * 1.6];
         if (kd !== 'repair') { A.push(); A.objs.push(o); }
-        dr = { m: 'pen', o, lt: performance.now(), lx: px, ly: py };
+        dr = { m: 'pen', id: e.pointerId, o, lt: performance.now(), lx: px, ly: py, cX0: e.clientX, cY0: e.clientY, maxScr: 0 };
         A.draw();
         return;
       }
 
       if (t === 'eraser') {
+        capturePtr(e.pointerId);
         A.push();
-        dr = { m: 'er', n: 0 };
+        dr = { m: 'er', id: e.pointerId, n: 0, cX0: e.clientX, cY0: e.clientY, maxScr: 0 };
         eraseAt(px, py);
         return;
       }
 
       if (['rect', 'frect', 'rrect', 'ell', 'arrow', 'darrow', 'line', 'dline', 'blur', 'pixelate', 'patch'].includes(t)) {
+        capturePtr(e.pointerId);
         A.push();
         let o;
         if (t === 'arrow' || t === 'darrow' || t === 'line' || t === 'dline') {
@@ -1262,13 +1395,38 @@
           o = { t, x: px, y: py, w: 0, h: 0, c: A.color, f: A.fillColor || '', lw: A.lw, op: A.opacity };
         }
         A.objs.push(o);
-        dr = { m: 'shape', o, sx: px, sy: py };
+        dr = { m: 'shape', id: e.pointerId, o, sx: px, sy: py, cX0: e.clientX, cY0: e.clientY, maxScr: 0 };
         return;
       }
 
       if (t === 'region') {
-        dr = { m: 'tmp', sx: px, sy: py };
-        A.tmp = { x: px, y: py, w: 0, h: 0 };
+        // Priority 1: If an edited/added text object is ALREADY selected and finger touches it -> drag moves it (after slop), tap edits it
+        if (A.sel && A.sel.t === 'text' && hit(A.sel, px, py, T * 0.8)) {
+          capturePtr(e.pointerId);
+          A.push();
+          const lpTimer = setTimeout(() => {
+            if (dr && dr.id === e.pointerId && !dr.moved && dr.maxScr <= TOUCH_SLOP_PX && !(window.PTR && PTR.size > 1)) {
+              dr.lpFired = true;
+              try { navigator.vibrate && navigator.vibrate(12); } catch (_) { }
+              A.hist.pop();
+              dr = null;
+              A.onedit && A.onedit(A.sel, false);
+            }
+          }, LONG_PRESS_MS);
+          dr = { m: 'mv', id: e.pointerId, lx: px, ly: py, sx: px, sy: py, edit: true, moved: 0, cX0: e.clientX, cY0: e.clientY, maxScr: 0, lpTimer, lpFired: false };
+          return;
+        }
+        // Otherwise: DO NOT capture pointer so PanZoom can freely handle 1-finger pan (when zoomed) or 2-finger pinch!
+        const pz = window.SH && SH.pz;
+        const panActive = !!(pz && pz.s > 1.02);
+        const lpTimer = setTimeout(() => {
+          if (dr && dr.id === e.pointerId && dr.maxScr <= TOUCH_SLOP_PX && !(window.PTR && PTR.size > 1) && !(pz && (pz._panning || pz._pinching))) {
+            dr.lpFired = true;
+            try { navigator.vibrate && navigator.vibrate(12); } catch (_) { }
+            A.onlongpress ? A.onlongpress(dr.sx, dr.sy) : (A.ontap && A.ontap(dr.sx, dr.sy));
+          }
+        }, LONG_PRESS_MS);
+        dr = { m: 'tmp', id: e.pointerId, sx: px, sy: py, cX0: e.clientX, cY0: e.clientY, maxScr: 0, panCapable: panActive, lpTimer, lpFired: false };
         return;
       }
 
@@ -1303,12 +1461,33 @@
     const schedDraw = () => { if (drawRaf) return; drawRaf = requestAnimationFrame(() => { drawRaf = 0; A.draw(); }); };
 
     cv.onpointermove = e => {
-      if (!dr) return;
-      if (window.PTR && PTR.size > 1) {
-        if (drawRaf) { cancelAnimationFrame(drawRaf); drawRaf = 0; }
-        if (dr.m === 'pen' && dr.o.kind !== 'repair') { A.objs = A.objs.filter(q => q !== dr.o); A.hist.pop(); }
-        dr = null; A.tmp = null; A.draw(); return;
+      if (!dr || e.pointerId !== dr.id) return;
+      if (window.PTR && PTR.size > 1) { cancelPendingDrag(); return; }
+      const pz = window.SH && SH.pz;
+      const scrDist = Math.hypot(e.clientX - dr.cX0, e.clientY - dr.cY0);
+      if (scrDist > dr.maxScr) dr.maxScr = scrDist;
+      if (dr.maxScr > TOUCH_SLOP_PX && dr.lpTimer) { clearTimeout(dr.lpTimer); dr.lpTimer = null; }
+
+      if (dr.m === 'passive') {
+        if (dr.maxScr > TOUCH_SLOP_PX) dr.moved = 1;
+        return;
       }
+
+      if (dr.m === 'tmp') {
+        // When zoomed in and finger moves beyond slop, hand off to PanZoom cleanly and cancel region tap/box
+        if ((pz && (pz._panning || pz._pinching)) || (dr.panCapable && dr.maxScr > TOUCH_SLOP_PX)) {
+          cancelPendingDrag();
+          return;
+        }
+        // Require deliberate marquee gesture (>=18 CSS px) at 100% zoom so sloppy taps never spawn boxes
+        if (!dr.panCapable && dr.maxScr > 18) {
+          const [px, py] = pt(e);
+          A.tmp = { x: Math.min(dr.sx, px), y: Math.min(dr.sy, py), w: Math.abs(px - dr.sx), h: Math.abs(py - dr.sy) };
+          schedDraw();
+        }
+        return;
+      }
+
       const [px, py] = pt(e), o = dr.o;
 
       if (dr.m === 'persp') {
@@ -1354,7 +1533,6 @@
           dr.lt = now; dr.lx = px; dr.ly = py;
         }
         if (o.kind === 'repair') {
-          // Draw temporary blue healing indicator over canvas
           A.tmpBrush = o;
         }
       } else if (dr.m === 'shape') {
@@ -1364,11 +1542,13 @@
           o.x = Math.min(dr.sx, px); o.y = Math.min(dr.sy, py);
           o.w = Math.abs(px - dr.sx); o.h = Math.abs(py - dr.sy);
         }
-      } else if (dr.m === 'tmp') {
-        A.tmp = { x: Math.min(dr.sx, px), y: Math.min(dr.sy, py), w: Math.abs(px - dr.sx), h: Math.abs(py - dr.sy) };
       } else if (dr.m === 'mv') {
-        const s = A.sel, dx = px - dr.lx, dy = py - dr.ly;
-        if (Math.abs(dx) + Math.abs(dy) > 1) dr.moved = 1;
+        // Respect screen-space touch slop before moving selected text/object
+        if (!dr.moved && dr.maxScr <= TOUCH_SLOP_PX) return;
+        const s = A.sel;
+        if (!s) return;
+        const dx = px - dr.lx, dy = py - dr.ly;
+        dr.moved = 1;
         dr.lx = px; dr.ly = py;
         if (s.t === 'pen') s.pts.forEach(p => { p[0] += dx; p[1] += dy; });
         else { s.x += dx; s.y += dy; if (s.x2 != null) { s.x2 += dx; s.y2 += dy; } }
@@ -1403,6 +1583,7 @@
       const r = Math.max(A.lw * 1.3, A.uw * 0.014);
       const n = A.objs.length;
       A.objs = A.objs.filter(o => {
+        if (o.t === 'patch') return true;
         if (o.t === 'pen') {
           return !o.pts.some(p => Math.hypot(p[0] - px, p[1] - py) < r + o.lw * (o.kind === 'marker' ? 1.5 : 0.6));
         }
@@ -1412,9 +1593,18 @@
       A.draw();
     }
 
-    cv.onpointerup = () => {
-      if (!dr) return;
+    cv.onpointercancel = () => cancelPendingDrag();
+
+    cv.onpointerup = e => {
+      if (!dr || e.pointerId !== dr.id) return;
       const d = dr; dr = null;
+      if (d.lpTimer) { clearTimeout(d.lpTimer); d.lpTimer = null; }
+      const pz = window.SH && SH.pz;
+      const vp = cv.closest && cv.closest('.pzvp');
+      const scrDist = Math.max(d.maxScr || 0, Math.hypot(e.clientX - d.cX0, e.clientY - d.cY0));
+      const recentlyGestured = !!(vp && vp._nc) || !!(pz && (pz._panning || pz._pinching || (performance.now() - (pz._lastGestureEnd || 0) < 180)));
+
+      if (d.m === 'passive') return;
       if (d.m === 'er' && !d.n) { A.hist.pop(); A.draw(); return; }
       if (d.m === 'lasso') {
         A.lassoClosed = true;
@@ -1434,7 +1624,6 @@
         if (sm) { A.objs = A.objs.filter(q => q !== o); A.hist.pop(); }
         else {
           if (o.t === 'blur') {
-            // Stay in blur/pixelate tool or select immediately
             A.sel = o;
           } else {
             A.sel = o; A.tool = 'select'; A.ontool && A.ontool();
@@ -1445,17 +1634,22 @@
       }
       if (d.m === 'tmp') {
         const r = A.tmp; A.tmp = null; A.draw();
-        if (r && r.w > 6 && r.h > 6) {
-          A.onregion && A.onregion(r);
-        } else if (A.tool === 'region' && A.ontap) {
+        if (d.lpFired || recentlyGestured) return;
+        const boxW = Math.abs(e.clientX - d.cX0), boxH = Math.abs(e.clientY - d.cY0);
+        if (r && !d.panCapable && boxW >= 22 && boxH >= 14 && r.w > 6 && r.h > 6) {
+          A.onregion && A.onregion(r, { isManualBox: true });
+        } else if (A.tool === 'region' && A.ontap && scrDist <= TOUCH_SLOP_PX) {
           A.ontap(d.sx, d.sy);
         }
         return;
       }
       if (d.m === 'mv') {
+        if (d.lpFired) return;
         if (!d.moved) {
           A.hist.pop();
-          if (d.edit && A.sel && A.sel.t === 'text') A.onedit && A.onedit(A.sel, false);
+          if (d.edit && A.sel && A.sel.t === 'text' && scrDist <= TOUCH_SLOP_PX) {
+            A.onedit && A.onedit(A.sel, false);
+          }
         } else {
           A.on && A.on();
         }
@@ -1471,6 +1665,13 @@
       }
       A.draw();
     };
+
+    // Cancel active pointer gestures cleanly when a 2nd finger starts pinch-to-zoom
+    const onGlobalDown = ev => {
+      if (ev.pointerType === 'touch' && window.PTR && PTR.size > 1) cancelPendingDrag();
+    };
+    document.addEventListener('pointerdown', onGlobalDown, true);
+    A._destroy = () => document.removeEventListener('pointerdown', onGlobalDown, true);
 
     return A;
   }
@@ -1601,6 +1802,13 @@
 
   // ---- Rich Text Editing Sheet (Part 5, 6, 7) ----
   function openProTextSheet(A, o, isNew) {
+    if (!o._draft) {
+      o._preEdit = {
+        x: o.x, y: o.y, str: o.str, fam: o.fam, size: o.size, wt: o.wt, b: o.b,
+        i: o.i, u: o.u, c: o.c, bg: o.bg, op: o.op, lh: o.lh, ls: o.ls, align: o.align,
+        patchHide: o._patch ? o._patch._hide : 0
+      };
+    }
     window.TS = { A, o };
     const ref = o._ref;
     const html = `
@@ -1723,26 +1931,34 @@
       s = {
         box: o._ref, bg: (o._patch && o._patch.c) || '#ffffff',
         bg2: (o._patch && o._patch.c2) || '#ffffff', fg: o.c || '#111111',
-        ink: 0.25, lineH: o.size * 0.9, lineCount: 1, isBold: !!o.b, weight: o.wt || 400
+        ink: 0.25, lineH: o.size * 0.9, lineCount: 1, isBold: !!o.b, weight: o.wt || 400,
+        baselineY: o._baselineY || (o._ref.y + o._ref.h * 0.92)
       };
     } else {
       const p = Math.max(2, Math.min(8, r.h * 0.10));
-      const R = { x: Math.max(0, r.x - p), y: Math.max(0, r.y - p), w: r.w + 2 * p, h: r.h + 2 * p };
-      s = window.sampleRegion(src, k, R);
+      const R = {
+        x: Math.max(0, r.x - p),
+        y: Math.max(0, r.y - p),
+        w: Math.min(src.width - Math.max(0, r.x - p), r.w + 2 * p),
+        h: Math.min(src.height - Math.max(0, r.y - p), r.h + 2 * p),
+        _anchor: r.fromMlKit ? { x: r.x, y: r.y, w: r.w, h: r.h } : null
+      };
+      s = window.sampleRegion(src, k, R, { boxes: A.boxes || [] });
+      // Reject manual marquee drags over empty background (no readable ink)
+      if (r._requireInk && s.ink < 0.025) {
+        window.toast('No text found inside selected box');
+        return;
+      }
       const lineCount = Math.max(1, s.lineCount || 1);
       const baseLineH = s.lineH || (s.box.h / lineCount);
-      // Initial cap-height-aware size estimate (canvas font em is ~1.35x cap height)
       const capEst = Math.max(6, Math.min(s.box.h / lineCount, baseLineH) / 0.75);
       const wt = s.weight || (s.isBold ? 700 : 400);
       const bold = wt >= 600 ? 1 : 0;
       const italic = s.isItalic ? 1 : 0;
-      let fam = resolveFontFam(s.fam);
-      if (fam === 'Sans' && ((s.serifScore || 0) >= 0.24) && neighborSerifVote(A, s.box)) {
-        fam = 'Tinos';
-      }
+      const fam = resolveFontFam(s.fam);
       if (r) r._sampledFam = fam;
       const align = s.align || 'left';
-      const pp = Math.max(3, Math.min(7, capEst * 0.14));
+      const pp = Math.max(3, Math.min(7, capEst * 0.16));
       const pBox = {
         x: Math.max(0, s.box.x - pp), y: Math.max(0, s.box.y - pp),
         w: Math.min(src.width - Math.max(0, s.box.x - pp), s.box.w + 2 * pp),
@@ -1750,23 +1966,28 @@
       };
       // Instant JS Jacobi patch while OpenCV inpainting completes asynchronously
       const quickPatch = window.buildInpaintPatchCanvas(src, k, pBox, { bg: s.bg, bg2: s.bg2, fg: s.fg });
+      const pairId = 'pair_' + (_pairSeq++);
       const patch = {
-        t: 'patch', x: pBox.x, y: pBox.y, w: pBox.w, h: pBox.h,
+        t: 'patch', _pairId: pairId, x: pBox.x, y: pBox.y, w: pBox.w, h: pBox.h,
         c: s.bg, c2: s.bg2, _fgHex: s.fg, _strokePx: s.medStrokePx || 2,
         _inpaintCv: quickPatch, _inpaintMethod: 'telea', _hide: 1
       };
       const lh = lineCount > 1 ? Math.max(1.02, Math.min(1.45, (s.box.h / lineCount) / Math.max(6, capEst))) : 1.2;
+      const baseY = s.baselineY || (s.box.y + s.box.h * 0.88);
       A.push();
       o = {
-        t: 'text', x: s.box.x, y: s.box.y - capEst * 0.18,
+        t: 'text', _pairId: pairId, x: s.box.x, y: baseY - capEst * 0.90,
         str: r.text || '', size: capEst, lh, ls: 0, op: 1, u: 0, rot: r.angle || 0,
         c: s.fg, fam, b: bold, wt, i: italic, align,
-        _ref: s.box, _src: { c: src, k }, _patch: patch, _draft: 1, _autoStyled: true
+        _ref: { ...s.box }, _baselineY: baseY, _lineH: s.lineH,
+        _src: { c: src, k }, _patch: patch, _draft: 1, _autoStyled: true
       };
       o._ocrArgs = { A, r: s.box, src, k, info: { bg: s.bg, fg: s.fg, size: capEst, bold } };
       A.objs.push(patch, o);
       if (r.text) patch._hide = 0;
-      A.sel = o; A.draw();
+      A.sel = o;
+      A._tapFlash = { x: s.box.x, y: s.box.y, w: s.box.w, h: s.box.h };
+      A.draw();
       openProTextSheet(A, o, false);
       enhancePatchWithOpenCv(patch, src, 'telea');
     }
@@ -1873,10 +2094,16 @@
           o.ls = +(Math.min(12, Math.max(0, (o._ref.w - curM.width) / gapCount))).toFixed(1);
         }
 
-        // Baseline-lock: paintObj places baseline at (o.y + o.size * 0.90); match actual glyph ascent!
+        // Baseline-lock: paintObj places line 0 baseline at (o.y + o.size * 0.90); anchor to measured baseline or glyph ascent
         const finalAsc = curM.actualBoundingBoxAscent || (o.size * 0.72);
         o.lh = nLines > 1 ? Math.max(1.02, Math.min(1.42, (o._ref.h / nLines) / Math.max(6, o.size))) : 1.2;
-        o.y = o._ref.y + (finalAsc - o.size * 0.90);
+        if (o._baselineY && nLines === 1) {
+          const calcTop = o._baselineY - finalAsc;
+          // Blend or lock directly to measured baseline if within sane tolerance of ref box top
+          o.y = Math.abs(calcTop - o._ref.y) <= Math.max(4, o._ref.h * 0.35) ? (o._baselineY - o.size * 0.90) : (o._ref.y + (finalAsc - o.size * 0.90));
+        } else {
+          o.y = o._ref.y + (finalAsc - o.size * 0.90);
+        }
       } catch (_) {
         const perLineH = o._ref.h / (nLines === 1 ? 0.75 : (nLines * 1.15));
         o.size = +(Math.max(6, perLineH)).toFixed(1);
@@ -2223,54 +2450,127 @@
         }
       };
       A.onedit = (o, n) => openProTextSheet(A, o, n);
-      A.onregion = r => proRegionEdit(A, r, window.shGetBake(), 1);
+      A.onregion = (r, meta) => {
+        if (meta && meta.isManualBox) r = { ...r, _requireInk: true };
+        proRegionEdit(A, r, window.shGetBake(), 1);
+      };
       A.onrepair = st => applyRepairBrushStroke(st);
-      A.ontap = (px, py) => {
-        const ex = [...A.objs].reverse().find(o => o.t === 'text' && !o._draft && !o._hide && (() => {
-          const [bx, by, bw, bh] = A.bb(o);
-          return px >= bx - 6 && px <= bx + bw + 6 && py >= by - 6 && py <= by + bh + 6;
-        })());
-        if (ex) { A.sel = ex; openProTextSheet(A, ex, false); return; }
-        const cands = (A.boxes || []).filter(q => {
-          const tolX = Math.max(6, q.h * 0.22);
-          const tolY = Math.max(6, q.h * 0.30);
-          return px >= q.x - tolX && px <= q.x + q.w + tolX && py >= q.y - tolY && py <= q.y + q.h + tolY;
-        });
-        const flashBox = box => {
-          A._tapFlash = { x: box.x, y: box.y, w: box.w, h: box.h };
-          A.draw();
-          setTimeout(() => { if (A._tapFlash && A._tapFlash.x === box.x && A._tapFlash.y === box.y) { A._tapFlash = null; A.draw(); } }, 600);
-        };
-        if (cands.length) {
-          cands.sort((a, b2) => {
-            const areaDiff = (a.w * a.h) - (b2.w * b2.h);
-            if (Math.abs(areaDiff) > 40) return areaDiff;
+
+      function isPointInRotRect(px, py, rx, ry, rw, rh, rotDeg, tolX, tolY) {
+        let tx = px, ty = py;
+        if (rotDeg) {
+          const cx = rx + rw * 0.5, cy = ry + rh * 0.5;
+          [tx, ty] = rotPoint(px, py, cx, cy, -rotDeg * Math.PI / 180);
+        }
+        return tx >= rx - tolX && tx <= rx + rw + tolX && ty >= ry - tolY && ty <= ry + rh + tolY;
+      }
+
+      function boxSupersededByPatch(q, objs) {
+        const qa = Math.max(1, q.w * q.h);
+        const qcx = q.x + q.w * 0.5, qcy = q.y + q.h * 0.5;
+        for (const o of objs) {
+          if (o._hide) continue;
+          const ref = (o.t === 'text' && !o._draft && o._ref) ? o._ref : (o.t === 'patch' ? o : null);
+          if (!ref) continue;
+          const ix = Math.max(0, Math.min(q.x + q.w, ref.x + ref.w) - Math.max(q.x, ref.x));
+          const iy = Math.max(0, Math.min(q.y + q.h, ref.y + ref.h) - Math.max(q.y, ref.y));
+          const inter = ix * iy;
+          if (inter <= 0) continue;
+          const ra = Math.max(1, ref.w * ref.h);
+          if (inter / Math.min(qa, ra) >= 0.52) return true;
+          if (qcx >= ref.x && qcx <= ref.x + ref.w && qcy >= ref.y && qcy <= ref.y + ref.h && inter / qa >= 0.45) return true;
+        }
+        return false;
+      }
+
+      function findBestOcrHit(boxes, px, py) {
+        const avail = (boxes || []).filter(q => !boxSupersededByPatch(q, A.objs));
+        if (!avail.length) return null;
+        // Tier 1: Strict interior hits (never pick adjacent row outside tap if point is strictly inside a box)
+        const strict = avail.filter(q => isPointInRotRect(px, py, q.x, q.y, q.w, q.h, q.angle, 0, 0));
+        if (strict.length) {
+          strict.sort((a, b2) => {
+            const ayDist = Math.abs(py - (a.y + a.h * 0.5)) / Math.max(4, a.h);
+            const byDist = Math.abs(py - (b2.y + b2.h * 0.5)) / Math.max(4, b2.h);
+            if (Math.abs(ayDist - byDist) > 0.14) return ayDist - byDist;
             const da = Math.hypot((a.x + a.w * 0.5) - px, (a.y + a.h * 0.5) - py);
             const db = Math.hypot((b2.x + b2.w * 0.5) - px, (b2.y + b2.h * 0.5) - py);
-            return da - db;
+            if (Math.abs(da - db) > 8) return da - db;
+            return (a.w * a.h) - (b2.w * b2.h);
           });
-          flashBox(cands[0]);
-          proRegionEdit(A, cands[0], window.shGetBake(), 1);
+          return strict[0];
+        }
+        // Tier 2: Tight boundary margin (at most 5px vertically so adjacent table rows never cross-trigger)
+        const near = avail.filter(q => {
+          const tolX = Math.max(3, Math.min(8, q.h * 0.16));
+          const tolY = Math.max(2, Math.min(5, q.h * 0.14));
+          return isPointInRotRect(px, py, q.x, q.y, q.w, q.h, q.angle, tolX, tolY);
+        });
+        if (!near.length) return null;
+        const rectDist = (q) => {
+          const dx = Math.max(q.x - px, 0, px - (q.x + q.w));
+          const dy = Math.max(q.y - py, 0, py - (q.y + q.h));
+          return Math.hypot(dx, dy);
+        };
+        near.sort((a, b2) => {
+          const dDiff = rectDist(a) - rectDist(b2);
+          if (Math.abs(dDiff) > 1.5) return dDiff;
+          return (a.w * a.h) - (b2.w * b2.h);
+        });
+        return near[0];
+      }
+
+      A.ontap = (px, py) => {
+        // 1. Check existing editable text objects first (by accurate visual bounds, or original _ref span)
+        const textObjs = [...A.objs].reverse().filter(o => o.t === 'text' && !o._draft && !o._hide);
+        let ex = textObjs.find(o => {
+          const [bx, by, bw, bh] = A.bb(o);
+          const tolM = Math.min(8, Math.max(3, bh * 0.14));
+          return isPointInRotRect(px, py, bx, by, bw, bh, o.rot, tolM, tolM);
+        });
+        if (!ex) {
+          ex = textObjs.find(o => o._ref && isPointInRotRect(px, py, o._ref.x, o._ref.y, o._ref.w, o._ref.h, o.rot, 2, 2));
+        }
+        if (ex) {
+          A.sel = ex;
+          A._tapFlash = null;
+          A.draw();
+          window.shui();
+          openProTextSheet(A, ex, false);
           return;
         }
-        // Fallback: probe local neighborhood around tap using sampleRegion + HD crop OCR when full pass missed tiny/unusual text
-        const bake = window.shGetBake();
-        const estW = Math.max(64, Math.min(bake.width * 0.28, 220));
-        const estH = Math.max(26, Math.min(bake.height * 0.08, 64));
-        const probeR = {
-          x: Math.max(0, px - estW * 0.5),
-          y: Math.max(0, py - estH * 0.5),
-          w: Math.min(bake.width - Math.max(0, px - estW * 0.5), estW),
-          h: Math.min(bake.height - Math.max(0, py - estH * 0.5), estH)
-        };
-        const probed = window.sampleRegion(bake, 1, probeR);
-        if (probed && probed.ink >= 0.025 && probed.box.w >= 4 && probed.box.h >= 5) {
-          flashBox(probed.box);
-          proRegionEdit(A, { ...probed.box, text: '' }, bake, 1);
-        } else {
-          window.toast('No text here — drag a box around text or tap + Add Text Box.');
+
+        // 2. Match exact OCR region under tap
+        const hitBox = findBestOcrHit(A.boxes, px, py);
+        if (hitBox) {
+          A._tapFlash = { x: hitBox.x, y: hitBox.y, w: hitBox.w, h: hitBox.h };
+          A.draw();
+          proRegionEdit(A, hitBox, window.shGetBake(), 1);
+          return;
+        }
+
+        // 3. Empty space tap: cleanly clear any selection & never randomly select nearby text
+        if (A.sel || A._tapFlash) {
+          A.sel = null;
+          A._tapFlash = null;
+          A.draw();
+          window.shui();
         }
       };
+
+      A.onlongpress = async (px, py) => {
+        if (!SH) return;
+        if (SH.tool !== 'region' || SH.cat !== 'text') {
+          SH.cat = 'text';
+          SH.tool = 'region';
+          A.tool = 'region';
+          A.active = true;
+          window.shui();
+          await runShotOcr(SH);
+        }
+        A.ontap && A.ontap(px, py);
+      };
+
       A.on = () => {
         if (!SH) return;
         window.shBumpRev();
@@ -2284,13 +2584,23 @@
     }
     SH.A.cv = cv; SH.A.uw = b.width; SH.A.uh = b.height;
     SH.A.bg = drawBg;
-    SH.A.sel = null;
     if (SH.tool === 'region') runShotOcr(SH);
 
     if (!SH.pz) {
       SH.pz = window.PanZoom(cn, shw, {
         W: w, H: w / asp,
-        panOne: () => SH.tool === 'pan' || (SH.tool === 'region' && SH.pz && SH.pz.s > 1.15),
+        panOne: e => {
+          if (SH.tool === 'pan') return true;
+          if (SH.tool === 'region') {
+            if (SH.A && SH.A.shouldOwnPointer && SH.A.shouldOwnPointer(e)) return false;
+            return !!(SH.pz && SH.pz.s > 1.02);
+          }
+          if (SH.tool === 'move' && SH.A && SH.A.tool === 'select') {
+            if (SH.A.shouldOwnPointer && SH.A.shouldOwnPointer(e)) return false;
+            return !!(SH.pz && SH.pz.s > 1.02);
+          }
+          return false;
+        },
         dbl: () => SH.tool === 'pan',
         onChange: Z => { const z = qs('#zv'); if (z) z.textContent = Math.round(Z.s * 100) + '%'; },
         onSettle: s => {
@@ -2394,8 +2704,9 @@
         <button class="sh-chip ${gran === 'elements' ? 'on' : ''}" data-a="shocrg" data-g="elements">Words</button>
         <button class="sh-chip ${gran === 'blocks' ? 'on' : ''}" data-a="shocrg" data-g="blocks">Blocks</button>
         <button class="sh-chip" data-a="shocrrescan">Re-scan</button>
+        ${A.sel && A.sel.t === 'text' ? '<button class="sh-chip on" data-a="shdesel">Done</button>' : ''}
       </div>
-      <p class="mu" id="sh-ocr-status" style="margin:2px 4px;font-size:11px">${t === 'text' ? 'Tap anywhere on the image to place a new styled text box.' : 'Detecting text regions…'}</p>`;
+      <p class="mu" id="sh-ocr-status" style="margin:2px 4px;font-size:11px">${t === 'text' ? 'Tap anywhere on the image to place a new styled text box.' : (A.sel && A.sel.t === 'text' ? 'Text selected — drag to move, tap to edit, or tap Done / empty space.' : 'Detecting text regions…')}</p>`;
     } else if (cat === 'st') {
       h = `<div class="emo">${PRO_STICKERS.map(e => `<button data-a="stk" data-e="${e}" class="${e === A.ch ? 'on' : ''}">${e}</button>`).join('')}</div>
       <p class="mu" style="margin:2px 4px;font-size:11px">Tap sticker above, then tap image to place (drag handles to resize or rotate).</p>`;
@@ -2476,7 +2787,7 @@
     }
 
     opt.innerHTML = h;
-    if (cat === 'text' && t === 'region' && A.boxes) {
+    if (cat === 'text' && t === 'region' && A.boxes && !(A.sel && A.sel.t === 'text')) {
       updateOcrStatusBanner(A.boxes.length, SH._ocrResultEngine || 'Offline');
     }
   };
@@ -2626,6 +2937,7 @@
     orig.width = c.width; orig.height = c.height;
     orig.getContext('2d').drawImage(c, 0, 0);
 
+    if (window.SH && SH.A && SH.A._destroy) SH.A._destroy();
     qs('#shotv')?.remove();
     const cleanName = (f.name || 'screenshot').replace(/\.[^.]+$/, '') || 'screenshot';
     window.SH = {
@@ -2677,8 +2989,41 @@
     window.shLayout();
   };
 
+  function cancelCurrentTextEdit() {
+    if (!window.TS) return;
+    const { A, o } = window.TS;
+    if (SH) SH._ocrTok++;
+    if (o._draft) {
+      A.objs = A.objs.filter(q => q !== o && q !== o._patch && (!o._pairId || q._pairId !== o._pairId));
+      if (A.hist.length) A.hist.pop();
+      A.sel = null;
+    } else if (o._preEdit) {
+      const pe = o._preEdit;
+      Object.assign(o, {
+        x: pe.x, y: pe.y, str: pe.str, fam: pe.fam, size: pe.size, wt: pe.wt, b: pe.b,
+        i: pe.i, u: pe.u, c: pe.c, bg: pe.bg, op: pe.op, lh: pe.lh, ls: pe.ls, align: pe.align
+      });
+      if (o._patch) o._patch._hide = pe.patchHide;
+      delete o._preEdit;
+      A.sel = o;
+    }
+    A._tapFlash = null;
+    window.TS = null;
+    window.sheet();
+    A.draw();
+    window.shui();
+    syncUndoRedoButtons();
+  }
+
   // ---- Scoped Event Handling inside #shotv & Text Sheet (capture-phase to avoid legacy double firing) ----
   document.addEventListener('click', async e => {
+    // Handle tapping outside the modal card (#sheet backdrop) while editing screenshot text
+    if (e.target && e.target.id === 'sheet' && SH && qs('#shotv') && window.TS) {
+      e.stopImmediatePropagation();
+      cancelCurrentTextEdit();
+      return;
+    }
+
     const a = e.target.closest && e.target.closest('[data-a]');
     if (!a) return;
     const k = a.dataset.a, d = a.dataset;
@@ -2716,28 +3061,41 @@
         if (o._ocrArgs) proRegionEdit(o._ocrArgs.A, o._ocrArgs.r, o._ocrArgs.src, o._ocrArgs.k, o);
       } else if (k === 'tsok') {
         if (o._draft && !(qs('#t_s')?.value || '').trim()) {
-          window.TS = null; window.sheet(); window.tsDiscard && window.tsDiscard(); return;
+          cancelCurrentTextEdit();
+          return;
         }
         if (!o._draft) A.push();
         delete o._draft;
+        delete o._preEdit;
         syncTextLive();
-        window.TS = null; window.sheet(); A.draw(); A.on && A.on();
+        A.sel = o;
+        A._tapFlash = null;
+        window.TS = null;
+        window.sheet();
+        A.draw();
+        window.shBumpRev();
+        syncUndoRedoButtons();
+        window.shui();
       } else if (k === 'tsdel') {
         if (SH) SH._ocrTok++;
-        // Delete text ONLY, keeping OpenCV-reconstructed background _patch visible if it exists!
+        // Delete text ONLY, keeping reconstructed background _patch visible!
         if (o._ref && o._patch) {
           A.push();
+          delete o._draft;
+          delete o._preEdit;
           o._patch._hide = 0;
           A.objs = A.objs.filter(q => q !== o);
           A.sel = null;
+          A._tapFlash = null;
           window.TS = null; window.sheet();
           A.draw(); A.on && A.on();
+          window.shui();
           window.toast('Original text removed');
         } else {
-          A.sel = o; A.delSel(); window.TS = null; window.sheet();
+          A.sel = o; A.delSel(); A._tapFlash = null; window.TS = null; window.sheet(); window.shui();
         }
       } else if (k === 'tscx') {
-        window.sheet(); window.tsDiscard && window.tsDiscard(); window.TS = null;
+        cancelCurrentTextEdit();
       }
       return;
     }
@@ -2747,7 +3105,7 @@
 
     const handled = new Set([
       'sht', 'shcmode', 'shcropfull', 'shasp', 'shcanhub', 'shrot', 'shdt', 'shp', 'shtxtmode',
-      'shocrg', 'shocrrescan', 'stk', 'shbmode', 'shmore', 'shf', 'shadjreset', 'shautoinscr',
+      'shocrg', 'shocrrescan', 'shdesel', 'stk', 'shbmode', 'shmore', 'shf', 'shadjreset', 'shautoinscr',
       'shrzlock', 'shrzpct', 'shselsm', 'shselbg', 'shselrot', 'shseledit',
       'shreset', 'shprev', 'shapply', 'shsave', 'shfmt', 'shdo', 'shshare',
       'col', 'aundo', 'aredo', 'adel', 'zin', 'zout', 'zfit', 'shback', 'shdisc', 'shsaveclose'
@@ -2815,6 +3173,8 @@
     } else if (k === 'shocrrescan') {
       SH._mlkitRev = 0;
       runShotOcr(SH);
+    } else if (k === 'shdesel') {
+      A.sel = null; A._tapFlash = null; A.draw(); window.shui();
     } else if (k === 'stk') {
       A.ch = d.e; A.tool = 'st'; SH.tool = 'st';
       window.shui();
@@ -2908,15 +3268,18 @@
             <button class="btn" data-a="shsaveclose">Save</button>
           </div>`);
       } else {
+        A && A._destroy && A._destroy();
         AND()?.shotClearCache?.();
         window.SH = null; qs('#shotv')?.remove();
       }
     } else if (k === 'shdisc') {
+      A && A._destroy && A._destroy();
       window.sheet(); AND()?.shotClearCache?.(); window.SH = null; qs('#shotv')?.remove();
     } else if (k === 'shsaveclose') {
       window.sheet();
       const [n, b] = await window.shExport(SH.fmt || 'png');
       await window.saveBlob(n, b);
+      A && A._destroy && A._destroy();
       AND()?.shotClearCache?.(); window.SH = null; qs('#shotv')?.remove();
     }
   }, true);

@@ -663,6 +663,56 @@
         mdParts.push('```\n' + codeBuf.join('\n') + '\n```');
         codeBuf = [];
       };
+      const emittedPages = new Set();
+
+      const emitMdTable = (tblBlk, pgNum) => {
+        if (!tblBlk || !Array.isArray(tblBlk.rows) || !tblBlk.rows.length) return;
+        flushCode();
+        tables++;
+        emittedPages.add(pgNum);
+        const colCount = Math.max(...tblBlk.rows.map((r) => r.length), 1);
+        const rowText = (r) => Array.from({ length: colCount }, (_, ci) => {
+          const cell = r[ci];
+          const txt = cell && cell.runs ? cell.runs.map((x) => x.text).join('').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim() : '';
+          return txt || ' ';
+        }).join(' | ');
+        mdParts.push(`| ${rowText(tblBlk.rows[0])} |`);
+        mdParts.push(`| ${Array.from({ length: colCount }, () => '---').join(' | ')} |`);
+        for (let ri = 1; ri < tblBlk.rows.length; ri++) {
+          mdParts.push(`| ${rowText(tblBlk.rows[ri])} |`);
+        }
+      };
+
+      const emitMdParagraph = (pBlk, pgNum) => {
+        const rawPlain = (pBlk.runs || []).map((r) => r.text).join('').replace(/\s+/g, ' ').trim();
+        if (!rawPlain) return;
+        emittedPages.add(pgNum);
+        const allMono = (pBlk.runs || []).length > 0 && pBlk.runs.every((r) => r.fontFamily === 'Courier New' || !r.text.trim());
+        if (allMono) {
+          codeBuf.push(rawPlain);
+          return;
+        }
+        flushCode();
+        const styled = (pBlk.runs || []).map(formatRun).join(' ').replace(/\s+/g, ' ').trim() || rawPlain;
+        const firstSz = (pBlk.runs && pBlk.runs[0] && pBlk.runs[0].fontSize) || 0;
+        const hLvl = (pBlk.headingLevel && pBlk.headingLevel >= 1)
+          ? pBlk.headingLevel
+          : ((firstSz >= 18 && rawPlain.length < 120) ? 1 : ((firstSz >= 14.5 && pBlk.runs[0].bold && rawPlain.length < 120) ? 2 : 0));
+        if (hLvl >= 1) {
+          headings++;
+          const prefix = '#'.repeat(Math.min(4, Math.max(1, hLvl)));
+          mdParts.push(`${prefix} ${rawPlain}`);
+        } else if (pBlk.list) {
+          lists++;
+          if (pBlk.list.type === 'ol') {
+            mdParts.push(`${pBlk.list.num || 1}. ${styled.replace(/^\d+[.)]\s*/, '')}`);
+          } else {
+            mdParts.push(`- ${styled.replace(/^[•\-\*▪◦]\s*/, '')}`);
+          }
+        } else {
+          mdParts.push(styled);
+        }
+      };
 
       for (const blk of model.blocks || []) {
         const pgNum = blk.sourcePage || 1;
@@ -676,47 +726,52 @@
         if (blk.kind === 'hr') {
           flushCode();
           mdParts.push('---');
-        } else if (blk.kind === 'table' && Array.isArray(blk.rows) && blk.rows.length) {
-          flushCode();
-          tables++;
-          const colCount = Math.max(...blk.rows.map((r) => r.length), 1);
-          const rowText = (r) => Array.from({ length: colCount }, (_, ci) => {
-            const cell = r[ci];
-            const txt = cell && cell.runs ? cell.runs.map((x) => x.text).join('').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim() : '';
-            return txt || ' ';
-          }).join(' | ');
-          mdParts.push(`| ${rowText(blk.rows[0])} |`);
-          mdParts.push(`| ${Array.from({ length: colCount }, () => '---').join(' | ')} |`);
-          for (let ri = 1; ri < blk.rows.length; ri++) {
-            mdParts.push(`| ${rowText(blk.rows[ri])} |`);
-          }
+        } else if (blk.kind === 'table') {
+          emitMdTable(blk, pgNum);
         } else if (blk.kind === 'paragraph') {
-          const rawPlain = (blk.runs || []).map((r) => r.text).join('').replace(/\s+/g, ' ').trim();
-          if (!rawPlain) continue;
-          const allMono = (blk.runs || []).length > 0 && blk.runs.every((r) => r.fontFamily === 'Courier New' || !r.text.trim());
-          if (allMono) {
-            codeBuf.push(rawPlain);
-            continue;
-          }
-          flushCode();
-          const styled = (blk.runs || []).map(formatRun).join(' ').replace(/\s+/g, ' ').trim() || rawPlain;
-          if (blk.headingLevel && blk.headingLevel >= 1) {
-            headings++;
-            const prefix = '#'.repeat(Math.min(4, Math.max(1, blk.headingLevel)));
-            mdParts.push(`${prefix} ${rawPlain}`);
-          } else if (blk.list) {
-            lists++;
-            if (blk.list.type === 'ol') {
-              mdParts.push(`${blk.list.num || 1}. ${styled.replace(/^\d+[.)]\s*/, '')}`);
-            } else {
-              mdParts.push(`- ${styled.replace(/^[•\-\*▪◦]\s*/, '')}`);
+          emitMdParagraph(blk, pgNum);
+        } else if (blk.kind === 'columns' && Array.isArray(blk.columns)) {
+          for (const col of blk.columns) {
+            for (const sub of (col || [])) {
+              if (sub.kind === 'table') emitMdTable(sub, pgNum);
+              else if (sub.kind === 'paragraph') emitMdParagraph(sub, pgNum);
             }
-          } else {
-            mdParts.push(styled);
+          }
+        } else if (blk.kind === 'preserved-page') {
+          const ovs = (blk.overlays || []).slice().sort((a, b2) => (a.top || 0) - (b2.top || 0));
+          for (const ov of ovs) {
+            if (!ov) continue;
+            if (ov.kind === 'table') emitMdTable(ov, pgNum);
+            else emitMdParagraph(ov, pgNum);
+          }
+          if (!emittedPages.has(pgNum)) {
+            const idxPg = index.pages.find((p) => p.page === pgNum);
+            if (idxPg && idxPg.chunks && idxPg.chunks.length) {
+              emittedPages.add(pgNum);
+              for (const ch of idxPg.chunks) {
+                if (ch.isHeading) { headings++; mdParts.push(`## ${ch.text}`); }
+                else mdParts.push(ch.text);
+              }
+            }
           }
         }
       }
       flushCode();
+
+      // Guarantee no non-empty page from index.pages is omitted
+      for (const pg of index.pages) {
+        if (!emittedPages.has(pg.page) && pg.chunks && pg.chunks.length) {
+          if (includePageBreaks && pg.page > lastPage) {
+            if (lastPage > 0) mdParts.push('---');
+            mdParts.push(`<!-- Page ${pg.page} -->`);
+            lastPage = pg.page;
+          }
+          for (const ch of pg.chunks) {
+            if (ch.isHeading) { headings++; mdParts.push(`## ${ch.text}`); }
+            else mdParts.push(ch.text);
+          }
+        }
+      }
 
       // Append extracted PDF hyperlinks per page cleanly if present
       for (const [pgNum, links] of pageLinksMap.entries()) {

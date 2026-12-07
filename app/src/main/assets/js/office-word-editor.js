@@ -114,23 +114,145 @@
     { name: 'Note', svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="12" y="8" width="40" height="48" rx="4" fill="#fef08a" stroke="#ca8a04" stroke-width="3"/><path d="M20 22h24M20 32h24M20 42h16" stroke="#854d0e" stroke-width="3"/></svg>' }
   ];
 
+  function readImageHeaderDims(bytes, mime) {
+    try {
+      if (!bytes || bytes.length < 16) return null;
+      // PNG IHDR
+      if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes.length >= 24) {
+        const w = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+        const h = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+        if (w > 0 && h > 0) return { natW: w >>> 0, natH: h >>> 0 };
+      }
+      // GIF
+      if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes.length >= 10) {
+        const w = bytes[6] | (bytes[7] << 8);
+        const h = bytes[8] | (bytes[9] << 8);
+        if (w > 0 && h > 0) return { natW: w, natH: h };
+      }
+      // BMP
+      if (bytes[0] === 0x42 && bytes[1] === 0x4d && bytes.length >= 26) {
+        const w = bytes[18] | (bytes[19] << 8) | (bytes[20] << 16) | (bytes[21] << 24);
+        const hRaw = bytes[22] | (bytes[23] << 8) | (bytes[24] << 16) | (bytes[25] << 24);
+        const h = Math.abs(hRaw | 0);
+        if (w > 0 && h > 0) return { natW: w >>> 0, natH: h };
+      }
+      // JPEG SOF0..SOF11
+      if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+        let i = 2;
+        while (i + 8 < bytes.length) {
+          if (bytes[i] !== 0xff) { i++; continue; }
+          while (i < bytes.length && bytes[i] === 0xff) i++;
+          if (i >= bytes.length) break;
+          const mk = bytes[i++];
+          if (mk === 0xd8 || mk === 0xd9 || mk === 0x01 || (mk >= 0xd0 && mk <= 0xd7)) continue;
+          if (i + 2 > bytes.length) break;
+          const len = (bytes[i] << 8) | bytes[i + 1];
+          if ((mk >= 0xc0 && mk <= 0xc3) || (mk >= 0xc5 && mk <= 0xc7) || (mk >= 0xc9 && mk <= 0xcb) || (mk >= 0xcd && mk <= 0xcf)) {
+            if (i + 7 <= bytes.length) {
+              const h = (bytes[i + 3] << 8) | bytes[i + 4];
+              const w = (bytes[i + 5] << 8) | bytes[i + 6];
+              if (w > 0 && h > 0) return { natW: w, natH: h };
+            }
+            break;
+          }
+          i += Math.max(2, len);
+        }
+      }
+      // WebP (RIFF....WEBP VP8/VP8L/VP8X)
+      if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes.length >= 30) {
+        if (bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+          const tag = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+          if (tag === 'VP8X' && bytes.length >= 30) {
+            const w = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+            const h = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+            if (w > 0 && h > 0) return { natW: w, natH: h };
+          } else if (tag === 'VP8L' && bytes.length >= 25) {
+            const b0 = bytes[21] | (bytes[22] << 8) | (bytes[23] << 16) | (bytes[24] << 24);
+            const w = (b0 & 0x3fff) + 1, h = ((b0 >> 14) & 0x3fff) + 1;
+            if (w > 0 && h > 0) return { natW: w, natH: h };
+          } else if (tag === 'VP8 ' && bytes.length >= 30 && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+            const w = (bytes[26] | (bytes[27] << 8)) & 0x3fff;
+            const h = (bytes[28] | (bytes[29] << 8)) & 0x3fff;
+            if (w > 0 && h > 0) return { natW: w, natH: h };
+          }
+        }
+      }
+      // SVG viewBox / width / height
+      if (mime === 'image/svg+xml' || (bytes[0] === 0x3c)) {
+        const head = new TextDecoder().decode(bytes.subarray(0, Math.min(bytes.length, 1024)));
+        if (/<svg\b/i.test(head)) {
+          const vb = /viewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)/i.exec(head);
+          if (vb && +vb[1] > 0 && +vb[2] > 0) return { natW: +vb[1], natH: +vb[2] };
+          const wm = /\bwidth\s*=\s*["']([\d.]+)/i.exec(head), hm = /\bheight\s*=\s*["']([\d.]+)/i.exec(head);
+          if (wm && hm && +wm[1] > 0 && +hm[1] > 0) return { natW: +wm[1], natH: +hm[1] };
+        }
+      }
+    } catch {}
+    return null;
+  }
+
   async function parseDocxModel(rawBytes) {
     if (typeof window.lib === 'function') await window.lib('zip');
-    try { if (document.fonts && document.fonts.ready) await document.fonts.ready; } catch {}
     const z = await JSZip.loadAsync(rawBytes);
     const rd = async (p) => { const f = resolveZipFile(z, p); return f ? f.async('string') : null; };
     const rb = async (p) => { const f = resolveZipFile(z, p); return f ? f.async('uint8array') : null; };
+    let _lastYieldTs = performance.now();
+    const _yieldParse = async () => {
+      if (performance.now() - _lastYieldTs > 22) {
+        await new Promise((r) => setTimeout(r, 0));
+        _lastYieldTs = performance.now();
+      }
+    };
 
     const docXml = await rd('word/document.xml');
     const doc = xmlParse(docXml);
     const relsXml = await rd('word/_rels/document.xml.rels');
     const relsDoc = xmlParse(relsXml);
     const stylesDoc = xmlParse(await rd('word/styles.xml'));
+    const themeDoc = xmlParse(await rd('word/theme/theme1.xml'));
     const settingsDoc = xmlParse(await rd('word/settings.xml'));
     const evenOddHeaders = !!(settingsDoc && deep(settingsDoc.documentElement, 'evenAndOddHeaders').length);
 
+    const themeColors = {};
+    let themeMajorFont = '', themeMinorFont = '';
+    if (themeDoc) {
+      const clr = deep(themeDoc.documentElement, 'clrScheme')[0];
+      if (clr) {
+        for (const c of clr.children) {
+          const sr = c1(c, 'srgbClr'), sy = c1(c, 'sysClr');
+          const v = (sr && sr.getAttribute('val')) || (sy && (sy.getAttribute('lastClr') || sy.getAttribute('val')));
+          if (v && /^[0-9a-fA-F]{6}$/.test(v)) themeColors[c.localName] = v.toLowerCase();
+        }
+      }
+      const fs = deep(themeDoc.documentElement, 'fontScheme')[0];
+      if (fs) {
+        const mj = c1(c1(fs, 'majorFont'), 'latin'), mn = c1(c1(fs, 'minorFont'), 'latin');
+        if (mj && mj.getAttribute('typeface')) themeMajorFont = mj.getAttribute('typeface');
+        if (mn && mn.getAttribute('typeface')) themeMinorFont = mn.getAttribute('typeface');
+      }
+    }
+    const THM_MAP = { text1: 'dk1', text2: 'dk2', background1: 'lt1', background2: 'lt2', dk1: 'dk1', lt1: 'lt1', dk2: 'dk2', lt2: 'lt2', accent1: 'accent1', accent2: 'accent2', accent3: 'accent3', accent4: 'accent4', accent5: 'accent5', accent6: 'accent6', hyperlink: 'hlink', followedHyperlink: 'folHlink' };
+    const resolveWordColor = (el, attr = 'w:val', thAttr = 'w:themeColor', fallback = null) => {
+      if (!el) return fallback;
+      const v = aW(el, attr);
+      const tc = aW(el, thAttr);
+      if (tc && THM_MAP[tc] && themeColors[THM_MAP[tc]]) {
+        const h = themeColors[THM_MAP[tc]];
+        const n = parseInt(h, 16);
+        let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+        const sh = aW(el, attr === 'w:fill' ? 'w:themeFillShade' : 'w:themeShade');
+        const ti = aW(el, attr === 'w:fill' ? 'w:themeFillTint' : 'w:themeTint');
+        if (sh) { const f = parseInt(sh, 16) / 255; r *= f; g *= f; b *= f; }
+        else if (ti) { const f = parseInt(ti, 16) / 255; r = 255 - (255 - r) * f; g = 255 - (255 - g) * f; b = 255 - (255 - b) * f; }
+        const clamp = (x) => Math.max(0, Math.min(255, Math.round(x))).toString(16).padStart(2, '0');
+        return '#' + clamp(r) + clamp(g) + clamp(b);
+      }
+      if (v && v !== 'auto' && v !== 'none' && /^[0-9a-fA-F]{6}$/.test(v)) return '#' + v.toLowerCase();
+      return fallback;
+    };
+
     // Parse docDefaults + style map from styles.xml
-    const docDefaults = { fontName: 'Calibri', fontSize: 11, align: 'left', lineSpacing: 1.15, spaceBefore: 0, spaceAfter: 6 };
+    const docDefaults = { fontName: themeMinorFont || 'Calibri', fontSize: 11, align: 'left', lineSpacing: 1.15, linePx: 0, lineRule: 'auto', spaceBefore: 0, spaceAfter: 6 };
     const styleById = {};
     if (stylesDoc) {
       const dd = c1(stylesDoc.documentElement, 'docDefaults');
@@ -139,7 +261,9 @@
         const dp = c1(c1(dd, 'pPrDefault'), 'pPr');
         if (dr) {
           const rf = c1(dr, 'rFonts');
-          const fn = rf && (aW(rf, 'w:ascii') || aW(rf, 'w:hAnsi'));
+          let fn = rf && (aW(rf, 'w:ascii') || aW(rf, 'w:hAnsi'));
+          const at = rf && (aW(rf, 'w:asciiTheme') || aW(rf, 'w:hAnsiTheme'));
+          if (at) fn = (/major/i.test(at) ? themeMajorFont : themeMinorFont) || fn;
           if (fn) docDefaults.fontName = fn;
           const sz = c1(dr, 'sz');
           if (sz && aW(sz, 'w:val')) docDefaults.fontSize = +aW(sz, 'w:val') / 2;
@@ -149,7 +273,16 @@
           if (sp) {
             if (aW(sp, 'w:before') != null) docDefaults.spaceBefore = Math.round(+aW(sp, 'w:before') / 20 * 1.333);
             if (aW(sp, 'w:after') != null) docDefaults.spaceAfter = Math.round(+aW(sp, 'w:after') / 20 * 1.333);
-            if (aW(sp, 'w:line')) docDefaults.lineSpacing = Math.max(1, +aW(sp, 'w:line') / 240);
+            if (aW(sp, 'w:line')) {
+              const lr = aW(sp, 'w:lineRule') || 'auto';
+              docDefaults.lineRule = lr;
+              if (lr === 'exact' || lr === 'atLeast') {
+                docDefaults.linePx = Math.max(2, Math.round((+aW(sp, 'w:line') / 20) * 1.333));
+                docDefaults.lineSpacing = Math.max(lr === 'exact' ? 0.5 : 1, docDefaults.linePx / Math.max(8, Math.round(docDefaults.fontSize * 1.333)));
+              } else {
+                docDefaults.lineSpacing = Math.max(1, +aW(sp, 'w:line') / 240);
+              }
+            }
           }
           const jc = c1(dp, 'jc');
           if (jc && aW(jc, 'w:val')) docDefaults.align = aW(jc, 'w:val') === 'both' ? 'justify' : aW(jc, 'w:val');
@@ -159,17 +292,28 @@
         const sid = aW(st, 'w:styleId');
         if (!sid) continue;
         const pPr = c1(st, 'pPr'), rPr = c1(st, 'rPr'), sp = pPr && c1(pPr, 'spacing'), jc = pPr && c1(pPr, 'jc');
+        const rf = rPr && c1(rPr, 'rFonts');
+        let stFont = rf ? (aW(rf, 'w:ascii') || aW(rf, 'w:hAnsi')) : null;
+        const stAt = rf && (aW(rf, 'w:asciiTheme') || aW(rf, 'w:hAnsiTheme'));
+        if (stAt) stFont = (/major/i.test(stAt) ? themeMajorFont : themeMinorFont) || stFont;
+        const spLr = sp ? (aW(sp, 'w:lineRule') || null) : null;
+        const spLine = sp && aW(sp, 'w:line') ? +aW(sp, 'w:line') : 0;
+        const spSz = rPr && c1(rPr, 'sz') ? +aW(c1(rPr, 'sz'), 'w:val') / 2 : null;
+        const refPx = Math.max(8, Math.round((spSz || docDefaults.fontSize) * 1.333));
+        const lrIsPx = spLine && (spLr === 'exact' || spLr === 'atLeast');
         styleById[sid] = {
           base: aW(c1(st, 'basedOn'), 'w:val') || '',
-          fontSize: rPr && c1(rPr, 'sz') ? +aW(c1(rPr, 'sz'), 'w:val') / 2 : null,
-          fontName: rPr && c1(rPr, 'rFonts') ? (aW(c1(rPr, 'rFonts'), 'w:ascii') || aW(c1(rPr, 'rFonts'), 'w:hAnsi')) : null,
+          fontSize: spSz,
+          fontName: stFont,
           bold: rPr && c1(rPr, 'b') ? aW(c1(rPr, 'b'), 'w:val') !== '0' : null,
           italic: rPr && c1(rPr, 'i') ? aW(c1(rPr, 'i'), 'w:val') !== '0' : null,
-          color: rPr && c1(rPr, 'color') && aW(c1(rPr, 'color'), 'w:val') !== 'auto' ? ('#' + aW(c1(rPr, 'color'), 'w:val')) : null,
+          color: resolveWordColor(rPr && c1(rPr, 'color'), 'w:val', 'w:themeColor', null),
           align: jc ? (aW(jc, 'w:val') === 'both' ? 'justify' : aW(jc, 'w:val')) : null,
           spaceBefore: sp && aW(sp, 'w:before') != null ? Math.round(+aW(sp, 'w:before') / 20 * 1.333) : null,
           spaceAfter: sp && aW(sp, 'w:after') != null ? Math.round(+aW(sp, 'w:after') / 20 * 1.333) : null,
-          lineSpacing: sp && aW(sp, 'w:line') ? Math.max(1, +aW(sp, 'w:line') / 240) : null
+          lineRule: spLr,
+          linePx: lrIsPx ? Math.max(2, Math.round((spLine / 20) * 1.333)) : null,
+          lineSpacing: spLine ? (lrIsPx ? Math.max(spLr === 'exact' ? 0.5 : 1, Math.round((spLine / 20) * 1.333) / refPx) : Math.max(1, spLine / 240)) : null
         };
       }
     }
@@ -178,7 +322,7 @@
       while (cur && styleById[cur] && g++ < 12) { chain.unshift(styleById[cur]); cur = styleById[cur].base; }
       const out = { ...docDefaults, bold: false, italic: false, color: '#111111' };
       for (const s of chain) {
-        for (const k of ['fontSize', 'fontName', 'bold', 'italic', 'color', 'align', 'spaceBefore', 'spaceAfter', 'lineSpacing']) {
+        for (const k of ['fontSize', 'fontName', 'bold', 'italic', 'color', 'align', 'spaceBefore', 'spaceAfter', 'lineSpacing', 'linePx', 'lineRule']) {
           if (s[k] != null) out[k] = s[k];
         }
       }
@@ -186,8 +330,20 @@
     };
 
     const mediaMap = {};
+    const hfMediaMap = {};
     const relTargets = {};
     const relTypes = {};
+    const registerMediaBlob = async (targetPath, targetMap, rid) => {
+      if (!targetPath || targetMap[rid]) return;
+      const bytes = await rb(targetPath);
+      if (!bytes) return;
+      const mime = guessImageMime(targetPath, bytes);
+      const dims = readImageHeaderDims(bytes, mime);
+      let dataUrl = '';
+      if (mime === 'image/x-emf' || mime === 'image/x-wmf') dataUrl = decodeMetafileToPngUrl(bytes, mime === 'image/x-emf', dims?.natW || 220, dims?.natH || 150);
+      else dataUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      targetMap[rid] = { bytes, mime, path: targetPath, dataUrl, natW: dims ? dims.natW : 0, natH: dims ? dims.natH : 0 };
+    };
     if (relsDoc) {
       for (const r of deep(relsDoc.documentElement, 'Relationship')) {
         const id = r.getAttribute('Id'), t = (r.getAttribute('Target') || '').replace(/\\/g, '/').replace(/^\/+/, '');
@@ -195,18 +351,12 @@
         relTargets[id] = full;
         relTypes[id] = r.getAttribute('Type') || '';
         if (/image/i.test(relTypes[id])) {
-          const bytes = await rb(full);
-          if (bytes) {
-            const mime = guessImageMime(full, bytes);
-            let dataUrl = '';
-            if (mime === 'image/x-emf' || mime === 'image/x-wmf') dataUrl = decodeMetafileToPngUrl(bytes, mime === 'image/x-emf');
-            else dataUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
-            mediaMap[id] = { bytes, mime, path: full, dataUrl };
-          }
+          await registerMediaBlob(full, mediaMap, id);
         }
       }
     }
 
+    const acHasVisual = (el) => !!(el && (deep(el, 'blip')[0] || deep(el, 'imagedata')[0] || deep(el, 'txbxContent')[0] || deep(el, 'wsp')[0] || deep(el, 'wgp')[0] || deep(el, 't')[0] || deep(el, 'drawing')[0] || deep(el, 'pict')[0]));
     const unwrapChildren = (el) => {
       const out = [];
       if (!el) return out;
@@ -215,8 +365,9 @@
           const sc = c1(c, 'sdtContent');
           if (sc) out.push(...unwrapChildren(sc));
         } else if (c.localName === 'AlternateContent') {
-          const chEl = c1(c, 'Choice') || c1(c, 'Fallback');
-          if (chEl) out.push(...unwrapChildren(chEl));
+          const chEl = c1(c, 'Choice'), fbEl = c1(c, 'Fallback');
+          const pick = (chEl && acHasVisual(chEl)) ? chEl : (fbEl || chEl);
+          if (pick) out.push(...unwrapChildren(pick));
         } else {
           out.push(c);
         }
@@ -239,6 +390,26 @@
           hf[(hr.localName[0]) + ':' + (aW(hr, 'w:type') || 'default')] = aW(hr, 'r:id');
         }
       }
+      const sectType = (secEl && aW(c1(secEl, 'type'), 'w:val')) || 'nextPage';
+      const colsEl = secEl && c1(secEl, 'cols');
+      const colsNum = Math.max(1, +(colsEl && aW(colsEl, 'w:num')) || (colsEl ? ch(colsEl, 'col').length : 0) || 1);
+      const pgBdEl = secEl && c1(secEl, 'pgBorders');
+      let pgBd = null;
+      if (pgBdEl) {
+        pgBd = {};
+        for (const side of ['top', 'left', 'bottom', 'right']) {
+          const sb = c1(pgBdEl, side), sv = sb && aW(sb, 'w:val');
+          if (sb && sv && sv !== 'nil' && sv !== 'none') {
+            pgBd[side] = {
+              w: Math.max(1, Math.round((((+(aW(sb, 'w:sz') || 4)) / 8)) * 1.333)),
+              c: resolveWordColor(sb, 'w:color', 'w:themeColor', '#000000') || '#000000',
+              sp: Math.round((+(aW(sb, 'w:space') || 24)) * 1.333),
+              offPage: aW(pgBdEl, 'w:offsetFrom') === 'page'
+            };
+          }
+        }
+        if (!Object.keys(pgBd).length) pgBd = null;
+      }
       return {
         w, h,
         mt: Math.round(((+(aW(pgMar, 'w:top') || 1440)) / 20) * 1.333),
@@ -248,20 +419,50 @@
         hd: Math.round(((+(aW(pgMar, 'w:header') || 720)) / 20) * 1.333),
         fd: Math.round(((+(aW(pgMar, 'w:footer') || 720)) / 20) * 1.333),
         titlePg: !!(secEl && c1(secEl, 'titlePg')),
+        type: sectType,
+        cols: colsNum,
+        pgBd,
         hf,
         origSectXml: secEl ? new XMLSerializer().serializeToString(secEl) : ''
       };
     };
     const pageSetup = sectToPageSetup(sp);
+    const uid = () => 'b_' + Math.random().toString(36).slice(2, 9);
+    const serXml = new XMLSerializer();
 
-    // Load headers & footers (text tokens & watermark strings)
+    // Load headers & footers (text tokens, embedded images/watermarks & watermark text)
     const hfParts = {};
     for (const key of Object.keys(relTargets)) {
       if (!/header|footer/i.test(relTypes[key] || '')) continue;
       const p = relTargets[key];
       const hDoc = xmlParse(await rd(p));
       if (!hDoc) continue;
-      const paras = deep(hDoc.documentElement, 'p').map((pe) => {
+      const hDir = p.includes('/') ? p.slice(0, p.lastIndexOf('/') + 1) : 'word/';
+      const hBase = p.includes('/') ? p.slice(p.lastIndexOf('/') + 1) : p;
+      const hRelsDoc = xmlParse(await rd(hDir + '_rels/' + hBase + '.rels'));
+      const localHfMedia = {};
+      if (hRelsDoc) {
+        for (const hr of deep(hRelsDoc.documentElement, 'Relationship')) {
+          const hId = hr.getAttribute('Id'), hT = (hr.getAttribute('Target') || '').replace(/\\/g, '/').replace(/^\/+/, '');
+          const hFull = hT.startsWith('word/') ? hT : (hDir + hT.replace(/^\.\//, ''));
+          if (/image/i.test(hr.getAttribute('Type') || '')) {
+            await registerMediaBlob(hFull, localHfMedia, hId);
+            if (localHfMedia[hId]) hfMediaMap[`${key}:${hId}`] = localHfMedia[hId];
+          }
+        }
+      }
+      const collectParas = (el) => {
+        const list = [];
+        for (const c of unwrapChildren(el)) {
+          if (c.localName === 'p') list.push(c);
+          else if (c.localName === 'tbl') {
+            for (const tr of unwrapChildren(c)) if (tr.localName === 'tr') for (const tc of unwrapChildren(tr)) if (tc.localName === 'tc') list.push(...collectParas(tc));
+          }
+        }
+        return list;
+      };
+      const hfImages = [];
+      const paras = collectParas(hDoc.documentElement).map((pe) => {
         let str = '';
         for (const chP of unwrapChildren(pe)) {
           if (chP.localName === 'fldSimple') {
@@ -281,6 +482,13 @@
               } else if (rn.localName === 't' && chP._inFld !== 2) {
                 str += rn.textContent || '';
               } else if (rn.localName === 'tab') str += '  ';
+              else if (rn.localName === 'drawing' || rn.localName === 'pict') {
+                const im = Object.keys(localHfMedia).length ? extractImageFromDrawOrPict(rn, localHfMedia, false) : null;
+                if (im) {
+                  im.dataUrl = localHfMedia[im.rid]?.dataUrl || '';
+                  hfImages.push(im);
+                }
+              }
             }
           }
         }
@@ -290,113 +498,241 @@
       }).filter(Boolean);
       const wmNode = deep(hDoc.documentElement, 'textpath')[0];
       const wmText = wmNode ? (aW(wmNode, 'string') || '') : '';
-      hfParts[key] = { paras, wmText };
+      hfParts[key] = { paras, wmText, images: hfImages };
     }
 
     const blocks = [];
-    const uid = () => 'b_' + Math.random().toString(36).slice(2, 9);
-    const serXml = new XMLSerializer();
+    let rawBodyPicCount = 0;
 
-    const extractImageFromDrawOrPict = (node) => {
+    function extractImageFromDrawOrPict(node, customMediaMap = mediaMap, keepRawXml = true) {
       if (!node) return null;
-      const isPict = node.localName === 'pict';
+      const unwrapAcDeep = (el) => {
+        if (!el) return el;
+        const ac = el.localName === 'AlternateContent' ? el : c1(el, 'AlternateContent');
+        if (!ac) return el;
+        const chEl = c1(ac, 'Choice'), fbEl = c1(ac, 'Fallback');
+        if (chEl && (deep(chEl, 'blip')[0] || deep(chEl, 'imagedata')[0] || deep(chEl, 'txbxContent')[0] || deep(chEl, 'wsp')[0] || deep(chEl, 'wgp')[0])) return chEl;
+        return fbEl || chEl || el;
+      };
+      const rootNode = unwrapAcDeep(node);
+      const isPict = node.localName === 'pict' || (!deep(rootNode, 'blip')[0] && !!deep(rootNode, 'imagedata')[0]);
       let rid = '';
       if (isPict) {
-        const imd = deep(node, 'imagedata')[0];
+        const imd = deep(rootNode, 'imagedata')[0];
         rid = imd && (aW(imd, 'r:id') || aW(imd, 'o:relid'));
       } else {
-        const bl = deep(node, 'blip')[0];
-        rid = bl && aW(bl, 'r:embed');
+        const bl = deep(rootNode, 'blip')[0];
+        rid = bl && (aW(bl, 'r:embed') || aW(bl, 'r:link'));
       }
-      if (!rid || !mediaMap[rid]) return null;
-      let w = 200, h = 150, rot = 0, flipH = false, flipV = false, opacity = 1, crop = null;
-      let wrap = 'inline', behindDoc = false, floating = false, x = 0, top = 0;
+      if (!rid || !customMediaMap[rid]) return null;
+      const mEntry = customMediaMap[rid];
+      const natW = mEntry.natW || 0, natH = mEntry.natH || 0;
+      let w = 0, h = 0, rot = 0, flipH = false, flipV = false, opacity = 1, crop = null;
+      let wrap = 'inline', behindDoc = false, floating = false, x = 0, top = 0, rh = 'column', rv = 'paragraph', ax = null, ay = null, distT = 0, distB = 0;
       if (isPict) {
-        const sh = deep(node, 'shape')[0];
-        const st = (sh && aW(sh, 'style')) || '';
-        const mw2 = /width\s*:\s*([\d.]+)\s*(pt|px|in)/i.exec(st);
-        const mh2 = /height\s*:\s*([\d.]+)\s*(pt|px|in)/i.exec(st);
-        if (mw2) w = Math.max(24, Math.round(+mw2[1] * (mw2[2] === 'in' ? 96 : mw2[2] === 'pt' ? 1.333 : 1)));
-        if (mh2) h = Math.max(24, Math.round(+mh2[1] * (mh2[2] === 'in' ? 96 : mh2[2] === 'pt' ? 1.333 : 1)));
-        const mr = /rotation\s*:\s*([-\d.]+)/i.exec(st);
-        if (mr) rot = Math.round(+mr[1]);
-      } else {
-        const ex = deep(node, 'extent')[0] || deep(node, 'ext')[0];
-        if (ex) {
-          const cx = +aW(ex, 'cx'), cy = +aW(ex, 'cy');
-          if (cx > 0) w = Math.max(8, Math.round(cx / 9525));
-          if (cy > 0) h = Math.max(8, Math.round(cy / 9525));
+        const imd = deep(rootNode, 'imagedata')[0];
+        const sh = (imd && imd.parentElement && ['shape', 'rect', 'roundrect', 'oval'].includes(imd.parentElement.localName))
+          ? imd.parentElement
+          : (deep(rootNode, 'shape')[0] || deep(rootNode, 'rect')[0] || deep(rootNode, 'roundrect')[0] || deep(rootNode, 'oval')[0]);
+        let grp = sh ? sh.parentElement : null;
+        while (grp && grp.localName !== 'group' && grp !== rootNode) grp = grp.parentElement;
+        if (!grp || grp.localName !== 'group') grp = null;
+        const vmlPxRaw = (stStr, prop, grpScale) => {
+          const m = new RegExp('(?:^|;)\\s*' + prop + '\\s*:\\s*(-?[\\d.]+)\\s*(%|pt|px|in|cm|mm|pc)?', 'i').exec(stStr || '');
+          if (!m) return null;
+          if (m[2] === '%') return null;
+          const v = parseFloat(m[1]);
+          if (!m[2]) {
+            if (grpScale) return v * grpScale;
+            // Guard against raw VML coordsize integer literals without a unit (e.g. 21600) blowing up logos
+            if (Math.abs(v) > 800) return null;
+            return v * 1.333;
+          }
+          const u = m[2].toLowerCase();
+          return u === 'in' ? v * 96 : u === 'pt' ? v * 1.333 : u === 'cm' ? v * 37.795 : u === 'mm' ? v * 3.7795 : u === 'pc' ? v * 16 : v;
+        };
+        let gsX = 0, gsY = 0, grpSt = '', posEl = sh;
+        if (grp) {
+          grpSt = aW(grp, 'style') || '';
+          const gw = vmlPxRaw(grpSt, 'width', 0), gh = vmlPxRaw(grpSt, 'height', 0);
+          const cs = (aW(grp, 'coordsize') || '1000,1000').split(/[\s,]+/).map(Number);
+          if (gw > 0 && cs[0] > 0) gsX = gw / cs[0];
+          if (gh > 0 && cs[1] > 0) gsY = gh / cs[1];
+          posEl = grp;
         }
-        const xf = deep(node, 'xfrm')[0];
+        const st = (sh && aW(sh, 'style')) || '';
+        const mw2 = vmlPxRaw(st, 'width', gsX), mh2 = vmlPxRaw(st, 'height', gsY);
+        const gw2 = grp ? vmlPxRaw(grpSt, 'width', 0) : null, gh2 = grp ? vmlPxRaw(grpSt, 'height', 0) : null;
+        const useW = mw2 && mw2 > 0 ? mw2 : gw2;
+        const useH = mh2 && mh2 > 0 ? mh2 : gh2;
+        if (useW && useW > 0) w = Math.max(8, Math.round(useW));
+        if (useH && useH > 0) h = Math.max(8, Math.round(useH));
+        const mr = /rotation\s*:\s*([-\d.]+)/i.exec(st) || (grp && /rotation\s*:\s*([-\d.]+)/i.exec(grpSt));
+        if (mr) rot = Math.round(+mr[1]);
+        const posSt = (posEl && aW(posEl, 'style')) || st;
+        const zM = /z-index\s*:\s*(-?\d+)/i.exec(posSt) || /z-index\s*:\s*(-?\d+)/i.exec(st);
+        const zIdx = zM ? parseInt(zM[1], 10) : null;
+        const shId = (sh ? (aW(sh, 'id') || '') + ' ' + (aW(sh, 'o:spid') || '') : '');
+        const hasWash = !!(imd && (aW(imd, 'gain') || aW(imd, 'blacklevel'))) || /PowerPlusWaterMark|WordPictureWatermark/i.test(shId);
+        if (hasWash) opacity = 0.24;
+        const wrapEl = (posEl && deep(posEl, 'wrap')[0]) || (sh && deep(sh, 'wrap')[0]);
+        const wrapType = wrapEl ? aW(wrapEl, 'type') : null;
+        if (/position\s*:\s*absolute/i.test(posSt) || /position\s*:\s*absolute/i.test(st) || (zIdx !== null && zIdx < 0) || hasWash) {
+          behindDoc = (zIdx !== null && zIdx < 0) || hasWash || wrapType === 'behind';
+          wrap = behindDoc ? 'behind' : (wrapType === 'topAndBottom' ? 'topBottom' : (wrapType === 'square' || wrapType === 'tight' ? 'square' : 'front'));
+          floating = true;
+          let mlPx = vmlPxRaw(posSt, 'margin-left', 0); if (mlPx === null) mlPx = vmlPxRaw(posSt, 'left', 0);
+          let mtPx = vmlPxRaw(posSt, 'margin-top', 0); if (mtPx === null) mtPx = vmlPxRaw(posSt, 'top', 0);
+          if (mlPx !== null) x = Math.round(mlPx);
+          if (mtPx !== null) top = Math.round(mtPx);
+          const hRelM = /mso-position-horizontal-relative\s*:\s*([\w-]+)/i.exec(posSt);
+          const vRelM = /mso-position-vertical-relative\s*:\s*([\w-]+)/i.exec(posSt);
+          const hAlM = /mso-position-horizontal\s*:\s*([\w-]+)/i.exec(posSt);
+          const vAlM = /mso-position-vertical\s*:\s*([\w-]+)/i.exec(posSt);
+          if (hRelM) rh = hRelM[1];
+          if (vRelM) rv = vRelM[1]; else if (hasWash) rv = 'page';
+          if (hAlM && hAlM[1] !== 'absolute') ax = hAlM[1];
+          if (vAlM && vAlM[1] !== 'absolute') ay = vAlM[1];
+        }
+      } else {
+        const an = deep(rootNode, 'anchor')[0];
+        const inl = !an ? deep(rootNode, 'inline')[0] : null;
+        let exW = 0, exH = 0;
+        const primaryExt = (an || inl) && c1(an || inl, 'extent');
+        if (primaryExt) {
+          exW = +aW(primaryExt, 'cx') || 0;
+          exH = +aW(primaryExt, 'cy') || 0;
+        }
+        if (!(exW > 0 && exH > 0)) {
+          const xf = deep(rootNode, 'xfrm')[0];
+          const xfExt = xf && c1(xf, 'ext');
+          if (xfExt) {
+            if (!exW) exW = +aW(xfExt, 'cx') || 0;
+            if (!exH) exH = +aW(xfExt, 'cy') || 0;
+          }
+        }
+        if (!(exW > 0 && exH > 0)) {
+          for (const cand of [...deep(rootNode, 'extent'), ...deep(rootNode, 'ext')]) {
+            const cx = +aW(cand, 'cx') || 0, cy = +aW(cand, 'cy') || 0;
+            if (!exW && cx > 0) exW = cx;
+            if (!exH && cy > 0) exH = cy;
+            if (exW > 0 && exH > 0) break;
+          }
+        }
+        if (exW > 0) w = Math.max(8, Math.round(exW / 9525));
+        if (exH > 0) h = Math.max(8, Math.round(exH / 9525));
+        const xf = deep(rootNode, 'xfrm')[0];
         if (xf) {
           const rAttr = aW(xf, 'rot');
           if (rAttr) rot = Math.round(+rAttr / 60000);
           flipH = aW(xf, 'flipH') === '1';
           flipV = aW(xf, 'flipV') === '1';
         }
-        const am = deep(node, 'alphaModFix')[0];
+        const am = deep(rootNode, 'alphaModFix')[0];
         if (am && aW(am, 'amt')) opacity = Math.max(0.05, Math.min(1, +aW(am, 'amt') / 100000));
-        const sr = deep(node, 'srcRect')[0];
+        const lum = deep(rootNode, 'lum')[0];
+        if (lum && +aW(lum, 'bright') >= 40000) opacity = Math.min(opacity, 0.25);
+        const sr = deep(rootNode, 'srcRect')[0];
         if (sr) {
           const g = (k) => (+aW(sr, k) || 0) / 100000;
           const cl = g('l'), ct = g('t'), cr = g('r'), cb = g('b');
           if (cl || ct || cr || cb) crop = { l: cl, t: ct, r: cr, b: cb };
         }
-        const an = deep(node, 'anchor')[0];
         if (an) {
           behindDoc = aW(an, 'behindDoc') === '1';
           const wrapTag = ['wrapNone', 'wrapSquare', 'wrapTight', 'wrapTopAndBottom', 'wrapThrough'].find((k) => c1(an, k));
           wrap = wrapTag === 'wrapSquare' || wrapTag === 'wrapTight' ? 'square' : (wrapTag === 'wrapTopAndBottom' ? 'topBottom' : (behindDoc ? 'behind' : 'front'));
-          floating = wrapTag === 'wrapNone' || behindDoc;
+          floating = true;
+          distT = Math.round((+(aW(an, 'distT') || 0)) / 9525);
+          distB = Math.round((+(aW(an, 'distB') || 0)) / 9525);
           const pH = c1(an, 'positionH'), pV = c1(an, 'positionV');
-          const offH = pH && c1(pH, 'posOffset'), offV = pV && c1(pV, 'posOffset');
-          if (offH) x = Math.round(+offH.textContent / 9525);
-          if (offV) top = Math.round(+offV.textContent / 9525);
+          if (pH) {
+            rh = aW(pH, 'relativeFrom') || 'column';
+            const alH = c1(pH, 'align');
+            if (alH && alH.textContent) ax = alH.textContent.trim();
+            const offH = c1(pH, 'posOffset');
+            if (offH) x = Math.round(+offH.textContent / 9525);
+          }
+          if (pV) {
+            rv = aW(pV, 'relativeFrom') || 'paragraph';
+            const alV = c1(pV, 'align');
+            if (alV && alV.textContent) ay = alV.textContent.trim();
+            const offV = c1(pV, 'posOffset');
+            if (offV) top = Math.round(+offV.textContent / 9525);
+          }
+        }
+      }
+      // Preserve true bitmap aspect ratio whenever either or both OOXML extent dimensions are absent
+      if (w > 0 && !h) {
+        h = (natW > 0 && natH > 0) ? Math.max(8, Math.round(w * (natH / natW))) : w;
+      } else if (h > 0 && !w) {
+        w = (natW > 0 && natH > 0) ? Math.max(8, Math.round(h * (natW / natH))) : h;
+      } else if (!w && !h) {
+        if (natW > 0 && natH > 0) {
+          let rw = natW, rh2 = natH;
+          if (rw > 600 || rh2 > 900) {
+            const sk = Math.min(600 / rw, 900 / rh2);
+            rw *= sk; rh2 *= sk;
+          }
+          w = Math.max(8, Math.round(rw));
+          h = Math.max(8, Math.round(rh2));
+        } else {
+          w = 200; h = 150;
         }
       }
       return {
         id: uid(), kind: 'image', rid, w, h, natW: w, natH: h,
         rot, angle: rot, flipH, flipV, opacity, crop,
-        wrap, behindDoc, floating, x, top, offsetX: 0, offsetY: 0,
-        lockAspect: true, origNodeXml: serXml.serializeToString(node), _imgDirty: false
+        wrap, behindDoc, floating, x, top, rh, rv, ax, ay, distT, distB, offsetX: 0, offsetY: 0,
+        lockAspect: true, origNodeXml: keepRawXml ? serXml.serializeToString(node) : '', _imgDirty: false
       };
     };
 
     const parseRun = (rEl, stDef) => {
       const rpr = c1(rEl, 'rPr');
       const sz = rpr && c1(rpr, 'sz') ? +(aW(c1(rpr, 'sz'), 'w:val') || (stDef.fontSize * 2)) / 2 : (stDef.fontSize || 11);
-      const col = rpr && c1(rpr, 'color') ? aW(c1(rpr, 'color'), 'w:val') : null;
       const hl = rpr && c1(rpr, 'highlight') ? aW(c1(rpr, 'highlight'), 'w:val') : null;
-      const rf = rpr && c1(rpr, 'rFonts') ? (aW(c1(rpr, 'rFonts'), 'w:ascii') || aW(c1(rpr, 'rFonts'), 'w:hAnsi')) : null;
+      const rf = rpr && c1(rpr, 'rFonts');
+      let fontN = rf ? (aW(rf, 'w:ascii') || aW(rf, 'w:hAnsi')) : null;
+      const at = rf && (aW(rf, 'w:asciiTheme') || aW(rf, 'w:hAnsiTheme'));
+      if (at) fontN = (/major/i.test(at) ? themeMajorFont : themeMinorFont) || fontN;
       const va = rpr && c1(rpr, 'vertAlign') ? aW(c1(rpr, 'vertAlign'), 'w:val') : '';
       const style = {
-        fontName: rf || stDef.fontName || 'Calibri',
+        fontName: fontN || stDef.fontName || 'Calibri',
         fontSize: sz,
         bold: rpr && c1(rpr, 'b') ? aW(c1(rpr, 'b'), 'w:val') !== '0' : !!stDef.bold,
         italic: rpr && c1(rpr, 'i') ? aW(c1(rpr, 'i'), 'w:val') !== '0' : !!stDef.italic,
         underline: !!(rpr && c1(rpr, 'u') && aW(c1(rpr, 'u'), 'w:val') !== 'none'),
         strike: !!(rpr && c1(rpr, 'strike')),
-        color: col && col !== 'auto' ? '#' + col : (stDef.color || '#111111'),
+        color: resolveWordColor(rpr && c1(rpr, 'color'), 'w:val', 'w:themeColor', stDef.color || '#111111'),
         highlight: hl || '',
         vertAlign: va || ''
       };
 
       let txt = '';
-      let hasPageBreak = false;
-      const images = [];
+      let hasPageBreak = false, hasColBreak = false;
+      const images = [], textboxes = [];
       for (const node of unwrapChildren(rEl)) {
         if (node.localName === 't') txt += node.textContent;
         else if (node.localName === 'tab') txt += '    ';
         else if (node.localName === 'noBreakHyphen') txt += '-';
         else if (node.localName === 'br' || node.localName === 'cr') {
-          if (aW(node, 'w:type') === 'page') hasPageBreak = true;
+          const bt = aW(node, 'w:type');
+          if (bt === 'page') hasPageBreak = true;
+          else if (bt === 'column') hasColBreak = true;
           else txt += '\n';
         } else if (node.localName === 'drawing' || node.localName === 'pict') {
           const im = extractImageFromDrawOrPict(node);
-          if (im) images.push(im);
+          if (im) { rawBodyPicCount++; images.push(im); }
+          const txbx = deep(node, 'txbxContent')[0];
+          if (txbx && (!im || deep(node, 'wgp')[0] || deep(node, 'group')[0])) {
+            const tPs = unwrapChildren(txbx).filter((x) => x.localName === 'p');
+            const tStr = tPs.map((tp) => deep(tp, 't').map((t) => t.textContent).join('')).filter(Boolean).join('\n');
+            if (tStr.trim()) textboxes.push({ text: tStr.trim(), style });
+          }
         }
       }
-      return { txt, style, hasPageBreak, images };
+      return { txt, style, hasPageBreak, hasColBreak, images, textboxes };
     };
 
     const parsePara = (pEl) => {
@@ -405,7 +741,16 @@
       const stDef = resolveStyle(ps);
       const jc = ppr && c1(ppr, 'jc') ? aW(c1(ppr, 'jc'), 'w:val') : stDef.align;
       const spc = ppr && c1(ppr, 'spacing');
-      const lineSpacing = spc && aW(spc, 'w:line') ? Math.max(1, +(aW(spc, 'w:line')) / 240) : (stDef.lineSpacing || 1.15);
+      const lineRule = spc && aW(spc, 'w:lineRule') ? aW(spc, 'w:lineRule') : (stDef.lineRule || 'auto');
+      const lineRaw = spc && aW(spc, 'w:line') ? +aW(spc, 'w:line') : 0;
+      const pRpr = ppr && c1(ppr, 'rPr');
+      const pSz = pRpr && c1(pRpr, 'sz') ? (+aW(c1(pRpr, 'sz'), 'w:val') / 2) : null;
+      const effSz = pSz || stDef.fontSize || 11;
+      const lrIsPx = lineRaw && (lineRule === 'exact' || lineRule === 'atLeast');
+      const linePx = lrIsPx ? Math.max(2, Math.round((lineRaw / 20) * 1.333)) : (lineRaw ? 0 : (stDef.linePx || 0));
+      const lineSpacing = lineRaw
+        ? (lrIsPx ? Math.max(lineRule === 'exact' ? 0.5 : 1, linePx / Math.max(8, Math.round(effSz * 1.333))) : Math.max(1, lineRaw / 240))
+        : (stDef.lineSpacing || 1.15);
       const spaceBefore = spc && aW(spc, 'w:before') != null ? Math.round((+(aW(spc, 'w:before')) / 20) * 1.333) : (stDef.spaceBefore || 0);
       const spaceAfter = spc && aW(spc, 'w:after') != null ? Math.round((+(aW(spc, 'w:after')) / 20) * 1.333) : (stDef.spaceAfter || 0);
       const ind = ppr && c1(ppr, 'ind');
@@ -414,6 +759,7 @@
       const hanging = ind && aW(ind, 'w:hanging') ? Math.round((+aW(ind, 'w:hanging') / 20) * 1.333) : 0;
       const numPr = ppr && c1(ppr, 'numPr');
       const list = numPr ? (aW(c1(numPr, 'numId'), 'w:val') === '2' ? 'number' : 'bullet') : '';
+      const pAlign = jc === 'both' ? 'left' : (jc || 'left');
       const runs = [];
       let pbBefore = !!(ppr && c1(ppr, 'pageBreakBefore') && aW(c1(ppr, 'pageBreakBefore'), 'w:val') !== '0');
       const keepNext = !!(ppr && c1(ppr, 'keepNext'));
@@ -428,21 +774,31 @@
             if (pr.hasPageBreak) {
               if (runs.length || paraImgs.length) {
                 if (pbBefore) { blocks.push({ id: uid(), kind: 'pagebreak' }); pbBefore = false; }
-                for (const im of paraImgs.splice(0)) blocks.push(im);
-                if (runs.length) blocks.push({ id: uid(), kind: 'para', pStyle: ps || 'Normal', align: jc === 'both' ? 'justify' : (jc || 'left'), lineSpacing, spaceBefore, spaceAfter, indentLeft, firstLine, hanging, keepNext, contextualSpacing, list, runs: runs.splice(0) });
+                for (const im of paraImgs.splice(0)) { im.pAlign = pAlign; blocks.push(im); }
+                if (runs.length) blocks.push({ id: uid(), kind: 'para', pStyle: ps || 'Normal', align: jc === 'both' ? 'justify' : (jc || 'left'), lineSpacing, linePx, lineRule, spaceBefore, spaceAfter, indentLeft, firstLine, hanging, keepNext, contextualSpacing, list, runs: runs.splice(0) });
               }
               blocks.push({ id: uid(), kind: 'pagebreak' });
             }
-            for (const im of pr.images) paraImgs.push(im);
+            if (pr.hasColBreak) {
+              if (runs.length || paraImgs.length) {
+                for (const im of paraImgs.splice(0)) { im.pAlign = pAlign; blocks.push(im); }
+                if (runs.length) blocks.push({ id: uid(), kind: 'para', pStyle: ps || 'Normal', align: jc === 'both' ? 'justify' : (jc || 'left'), lineSpacing, linePx, lineRule, spaceBefore, spaceAfter, indentLeft, firstLine, hanging, keepNext, contextualSpacing, list, runs: runs.splice(0) });
+              }
+              blocks.push({ id: uid(), kind: 'colbreak' });
+            }
+            for (const im of pr.images) { im.pAlign = pAlign; paraImgs.push(im); }
+            for (const tbItem of (pr.textboxes || [])) {
+              blocks.push({ id: uid(), kind: 'textbox', text: tbItem.text, ...tbItem.style, userEdited: true, isPlaceholder: false });
+            }
             if (pr.txt) runs.push({ text: pr.txt, ...pr.style });
           }
         }
       }
       if (pbBefore) blocks.push({ id: uid(), kind: 'pagebreak' });
-      for (const im of paraImgs) blocks.push(im);
+      for (const im of paraImgs) { im.pAlign = pAlign; blocks.push(im); }
       if (runs.length || !paraImgs.length) {
-        if (!runs.length) runs.push({ text: '', fontName: stDef.fontName || 'Calibri', fontSize: stDef.fontSize || 11, bold: !!stDef.bold, italic: !!stDef.italic, underline: false, strike: false, color: stDef.color || '#111111', highlight: '', vertAlign: '' });
-        blocks.push({ id: uid(), kind: 'para', pStyle: ps || 'Normal', align: jc === 'both' ? 'justify' : (jc || 'left'), lineSpacing, spaceBefore, spaceAfter, indentLeft, firstLine, hanging, keepNext, contextualSpacing, list, runs });
+        if (!runs.length) runs.push({ text: '', fontName: stDef.fontName || 'Calibri', fontSize: effSz, bold: !!stDef.bold, italic: !!stDef.italic, underline: false, strike: false, color: stDef.color || '#111111', highlight: '', vertAlign: '' });
+        blocks.push({ id: uid(), kind: 'para', pStyle: ps || 'Normal', align: jc === 'both' ? 'justify' : (jc || 'left'), lineSpacing, linePx, lineRule, spaceBefore, spaceAfter, indentLeft, firstLine, hanging, keepNext, contextualSpacing, list, runs });
       }
       const pSect = ppr && c1(ppr, 'sectPr');
       if (pSect) blocks.push({ id: uid(), kind: 'pagebreak', sectSetup: sectToPageSetup(pSect) });
@@ -461,8 +817,19 @@
       const tblPr = c1(tblEl, 'tblPr');
       const tblIndEl = tblPr && c1(tblPr, 'tblInd');
       const tblInd = tblIndEl && aW(tblIndEl, 'w:w') ? Math.round((+aW(tblIndEl, 'w:w') / 20) * 1.333) : 0;
+      const tblJc = tblPr && c1(tblPr, 'jc') ? aW(c1(tblPr, 'jc'), 'w:val') : '';
+      const tblpEl = tblPr && c1(tblPr, 'tblpPr');
+      const tblp = tblpEl ? {
+        x: aW(tblpEl, 'w:tblpX') != null ? Math.round((+aW(tblpEl, 'w:tblpX') / 20) * 1.333) : null,
+        xSpec: aW(tblpEl, 'w:tblpXSpec') || '',
+        ha: aW(tblpEl, 'w:horzAnchor') || 'text',
+        y: aW(tblpEl, 'w:tblpY') != null ? Math.round((+aW(tblpEl, 'w:tblpY') / 20) * 1.333) : 0,
+        va: aW(tblpEl, 'w:vertAnchor') || 'text',
+        origXml: serXml.serializeToString(tblpEl)
+      } : null;
+      const tblStyleVal = (tblPr && aW(c1(tblPr, 'tblStyle'), 'w:val')) || '';
       const tblBds = tblPr && c1(tblPr, 'tblBorders');
-      let borderMode = 'all';
+      let borderMode = (!tblBds && !/grid|box|list|medium|dark|light/i.test(tblStyleVal)) ? 'none' : 'all';
       let borderColor = '#64748b';
       if (tblBds) {
         const isOn = (side) => {
@@ -472,8 +839,8 @@
           return v && v !== 'none' && v !== 'nil';
         };
         const topEl = c1(tblBds, 'top') || c1(tblBds, 'insideH');
-        const bCol = topEl && aW(topEl, 'w:color');
-        if (bCol && /^[0-9a-fA-F]{6}$/.test(bCol)) borderColor = '#' + bCol.toLowerCase();
+        const resolvedBdCol = resolveWordColor(topEl, 'w:color', 'w:themeColor', null);
+        if (resolvedBdCol) borderColor = resolvedBdCol;
         const outerOn = isOn('top') || isOn('left') || isOn('bottom') || isOn('right');
         const innerOn = isOn('insideH') || isOn('insideV');
         if (!outerOn && !innerOn) borderMode = 'none';
@@ -521,10 +888,14 @@
           const hAlign = jcRaw === 'both' ? 'justify' : (jcRaw || 'left');
           const firstR = ps[0] && c1(ps[0], 'r');
           const firstRPr = firstR && c1(firstR, 'rPr');
-          const bold = !!(firstRPr && c1(firstRPr, 'b') && aW(c1(firstRPr, 'b'), 'w:val') !== '0');
-          const sz = firstRPr && c1(firstRPr, 'sz') ? (+(aW(c1(firstRPr, 'sz'), 'w:val') || 22) / 2) : 11;
-          const rCol = firstRPr && c1(firstRPr, 'color') ? aW(c1(firstRPr, 'color'), 'w:val') : '';
-          const color = (rCol && /^[0-9a-fA-F]{6}$/.test(rCol)) ? ('#' + rCol.toLowerCase()) : '#111111';
+          const cellPStyle = p0Pr && c1(p0Pr, 'pStyle') ? aW(c1(p0Pr, 'pStyle'), 'w:val') : '';
+          const cellStDef = cellPStyle ? resolveStyle(cellPStyle) : docDefaults;
+          const tblRf = firstRPr && c1(firstRPr, 'rFonts');
+          const fontName = (tblRf && (aW(tblRf, 'w:ascii') || aW(tblRf, 'w:hAnsi'))) || cellStDef.fontName || docDefaults.fontName || 'Calibri';
+          const bold = firstRPr && c1(firstRPr, 'b') ? aW(c1(firstRPr, 'b'), 'w:val') !== '0' : !!cellStDef.bold;
+          const italic = firstRPr && c1(firstRPr, 'i') ? aW(c1(firstRPr, 'i'), 'w:val') !== '0' : !!cellStDef.italic;
+          const sz = firstRPr && c1(firstRPr, 'sz') ? (+(aW(c1(firstRPr, 'sz'), 'w:val') || ((cellStDef.fontSize || 11) * 2)) / 2) : (cellStDef.fontSize || 11);
+          const color = resolveWordColor(firstRPr && c1(firstRPr, 'color'), 'w:val', 'w:themeColor', cellStDef.color || '#111111');
           const text = ps.map((p) => deep(p, 't').map((t) => t.textContent).join('')).join('\n');
           const cellImages = [];
           const walkCellPics = (node) => {
@@ -532,7 +903,7 @@
               if (cNode.localName === 'tbl') continue; // handled via nestedTables
               if (cNode.localName === 'drawing' || cNode.localName === 'pict') {
                 const im = extractImageFromDrawOrPict(cNode);
-                if (im) cellImages.push(im);
+                if (im) { rawBodyPicCount++; cellImages.push(im); }
               } else {
                 walkCellPics(cNode);
               }
@@ -541,7 +912,7 @@
           for (const p of ps) walkCellPics(p);
           const estSpanW = gridCols.slice(colCursor, colCursor + colspan).reduce((a, b) => a + b, 0) || maxScopeW || availW;
           const nestedTables = nestedTblEls.map((nt) => parseTblBlock(nt, Math.max(80, estSpanW - 12))).filter((nt) => nt.rows.length);
-          rowCells[colCursor] = mkTblCell({ text, images: cellImages, nestedTables, minRowH, colspan, rowspan: 1, vMergeCont, fill, hAlign, vAlign, bold, fontSize: sz, color, borders });
+          rowCells[colCursor] = mkTblCell({ text, images: cellImages, nestedTables, minRowH, colspan, rowspan: 1, vMergeCont, fill, hAlign, vAlign, fontName, bold, italic, fontSize: sz, color, borders });
           for (let k = 1; k < colspan; k++) rowCells[colCursor + k] = mkTblCell({ hMerged: true });
           colCursor += colspan;
         }
@@ -566,11 +937,12 @@
         const tot = colWidths.reduce((a, b) => a + b, 0) || 1;
         if (tot > maxScopeW) colWidths = colWidths.map((w) => Math.max(16, Math.round(w * (maxScopeW / tot))));
       }
-      return { id: uid(), kind: 'table', colWidths, tblInd, borderMode, borderColor, repeatHeader, rows: rawRows };
+      return { id: uid(), kind: 'table', colWidths, tblInd, tblJc, tblp, borderMode, borderColor, repeatHeader, rows: rawRows };
     };
 
     if (body) {
       for (const el of unwrapChildren(body)) {
+        await _yieldParse();
         if (el.localName === 'p') parsePara(el);
         else if (el.localName === 'tbl') {
           const tblBlk = parseTblBlock(el);
@@ -579,41 +951,28 @@
       }
     }
 
-    // In OOXML, <w:pPr><w:sectPr> defines the section properties for PRECEDING blocks (since previous section).
-    // Apply the first section's geometry & header/footer references to pageSetup for pages 1..N of Section 0.
-    const firstSectBlk = blocks.find((b) => b.kind === 'pagebreak' && b.sectSetup);
-    if (firstSectBlk) {
-      const fs0 = firstSectBlk.sectSetup;
-      pageSetup.w = fs0.w; pageSetup.h = fs0.h;
-      pageSetup.mt = fs0.mt; pageSetup.mb = fs0.mb; pageSetup.ml = fs0.ml; pageSetup.mr = fs0.mr;
-      pageSetup.hd = fs0.hd; pageSetup.fd = fs0.fd;
-      pageSetup.titlePg = fs0.titlePg;
-      pageSetup.hf = { ...fs0.hf };
-      // After that section break, restore final body sectPr geometry if needed
-      firstSectBlk.sectSetup = sectToPageSetup(sp);
+    // In OOXML, <w:pPr><w:sectPr> closes the PRECEDING section while body-level <w:sectPr> closes the final section.
+    // Shift section setups cleanly so Section 0..N-1 each keep their exact page geometry and headers/footers.
+    const sectBreakBlks = blocks.filter((b) => b.kind === 'pagebreak' && b.sectSetup);
+    const tailSectSetup = sectToPageSetup(sp);
+    if (sectBreakBlks.length) {
+      const s0 = sectBreakBlks[0].sectSetup;
+      Object.assign(pageSetup, {
+        w: s0.w, h: s0.h, mt: s0.mt, mb: s0.mb, ml: s0.ml, mr: s0.mr,
+        hd: s0.hd, fd: s0.fd, titlePg: s0.titlePg, type: s0.type,
+        cols: s0.cols || 1, pgBd: s0.pgBd || null, hf: { ...s0.hf },
+        origSectXml: s0.origSectXml
+      });
+      for (let si = 0; si < sectBreakBlks.length; si++) {
+        const nextSect = (si + 1 < sectBreakBlks.length) ? sectBreakBlks[si + 1].sectSetup : tailSectSetup;
+        sectBreakBlks[si].sectSetup = { ...nextSect, origSectXml: sectBreakBlks[si].sectSetup.origSectXml || nextSect.origSectXml };
+      }
     }
 
     if (!blocks.length) {
       blocks.push({ id: uid(), kind: 'para', pStyle: 'Normal', align: 'left', lineSpacing: docDefaults.lineSpacing, spaceBefore: 0, spaceAfter: 6, indentLeft: 0, firstLine: 0, hanging: 0, list: '', runs: [{ text: '', fontName: docDefaults.fontName, fontSize: docDefaults.fontSize, bold: false, italic: false, underline: false, strike: false, color: '#111111', highlight: '', vertAlign: '' }] });
     }
 
-    // H2 Automated Source-vs-Extracted Picture Audit
-    const countSourcePics = () => {
-      if (!body) return 0;
-      let cnt = 0;
-      const walkCount = (el) => {
-        if (!el) return;
-        for (const c of unwrapChildren(el)) {
-          if (c.localName === 'drawing' || c.localName === 'pict') {
-            if (extractImageFromDrawOrPict(c)) cnt++;
-          } else {
-            walkCount(c);
-          }
-        }
-      };
-      walkCount(body);
-      return cnt;
-    };
     const countTablePics = (tbl) => {
       let n = 0;
       for (const row of (tbl.rows || [])) for (const cell of (row || [])) {
@@ -631,13 +990,13 @@
       }
       return n;
     };
-    const sourceImageCount = countSourcePics();
+    const sourceImageCount = rawBodyPicCount;
     const extractedImageCount = countModelPics();
     if (sourceImageCount !== extractedImageCount) {
       console.error(`[PixelPage H2 Image Audit MISMATCH] source=${sourceImageCount}, extracted=${extractedImageCount}`);
     }
 
-    return { zip: z, pageSetup, mediaMap, relTargets, hfParts, evenOddHeaders, docDefaults, blocks, mineGallery: [], watermark: '', sourceImageCount, extractedImageCount };
+    return { zip: z, pageSetup, tailSectSetup, mediaMap, hfMediaMap, relTargets, hfParts, evenOddHeaders, docDefaults, blocks, mineGallery: [], watermark: '', sourceImageCount, extractedImageCount };
   }
 
   async function serializeDocxModel(model) {
@@ -714,6 +1073,7 @@
 
     const bodyXml = model.blocks.map((b, bi) => {
       if (b.kind === 'pagebreak') return b.sectSetup ? `<w:p><w:pPr>${b.sectSetup.origSectXml || ''}</w:pPr></w:p>` : '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+      if (b.kind === 'colbreak') return '<w:p><w:r><w:br w:type="column"/></w:r></w:p>';
       if (b.kind === 'textbox') {
         if (!b.userEdited || !String(b.text || '').trim()) return '';
         const colHex = (b.color || '#111111').replace('#', '').toUpperCase();
@@ -722,7 +1082,8 @@
         return `<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="4" w:space="4" w:color="94A3B8"/><w:left w:val="single" w:sz="4" w:space="6" w:color="94A3B8"/><w:bottom w:val="single" w:sz="4" w:space="4" w:color="94A3B8"/><w:right w:val="single" w:sz="4" w:space="6" w:color="94A3B8"/></w:pBdr></w:pPr><w:r>${rpr}<w:t xml:space="preserve">${xesc(b.text)}</w:t></w:r></w:p>`;
       }
       if (b.kind === 'image') {
-        return `<w:p>${imageToRunXml(b)}</w:p>`;
+        const imJc = (b.pAlign && b.pAlign !== 'left') ? `<w:pPr><w:jc w:val="${xesc(b.pAlign === 'justify' ? 'both' : b.pAlign)}"/></w:pPr>` : '';
+        return `<w:p>${imJc}${imageToRunXml(b)}</w:p>`;
       }
       const serializeTblXml = (tb) => {
         const nc = Math.max(1, tb.colWidths?.length || 0, ...(tb.rows || [[]]).map((r) => r.length));
@@ -762,7 +1123,8 @@
             const jcXml = c.hAlign && c.hAlign !== 'left' ? `<w:jc w:val="${c.hAlign === 'justify' ? 'both' : xesc(c.hAlign)}"/>` : '';
             const rCol = (c.color || '#111111').replace('#', '').toUpperCase();
             const sz = Math.round((c.fontSize || 11) * 2);
-            const rPrXml = `<w:rPr>${c.bold ? '<w:b/>' : ''}${rCol !== '111111' && rCol !== '000000' ? `<w:color w:val="${rCol}"/>` : ''}<w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/></w:rPr>`;
+            const cFont = c.fontName ? `<w:rFonts w:ascii="${xesc(c.fontName)}" w:hAnsi="${xesc(c.fontName)}"/>` : '';
+            const rPrXml = `<w:rPr>${cFont}${c.bold ? '<w:b/>' : ''}${c.italic ? '<w:i/>' : ''}${rCol !== '111111' && rCol !== '000000' ? `<w:color w:val="${rCol}"/>` : ''}<w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/></w:rPr>`;
             const cellImgsXml = (c.images || []).map((im) => `<w:p>${jcXml ? `<w:pPr>${jcXml}</w:pPr>` : ''}${imageToRunXml(im)}</w:p>`).join('');
             const nestedXml = (c.nestedTables || []).map((nt) => serializeTblXml(nt)).join('');
             const txtStr = tblCellText(c);
@@ -774,13 +1136,17 @@
           }
           return `<w:tr>${trPr}${tcsXml}</w:tr>`;
         }).join('');
-        return `<w:tbl><w:tblPr><w:tblW w:w="${totDxa}" w:type="dxa"/>${indXml}<w:tblBorders>${tblBdsXml}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${colDxa.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>${rowsXml}</w:tbl>`;
+        const tblpXml = tb.tblp && tb.tblp.origXml ? tb.tblp.origXml : '';
+        const tblJcXml = tb.tblJc && tb.tblJc !== 'left' ? `<w:jc w:val="${xesc(tb.tblJc)}"/>` : '';
+        return `<w:tbl><w:tblPr>${tblpXml}<w:tblW w:w="${totDxa}" w:type="dxa"/>${indXml}${tblJcXml}<w:tblBorders>${tblBdsXml}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${colDxa.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>${rowsXml}</w:tbl>`;
       };
       if (b.kind === 'table') return serializeTblXml(b);
       const pStyle = b.pStyle && b.pStyle !== 'Normal' ? `<w:pStyle w:val="${xesc(b.pStyle)}"/>` : '';
       const jc = b.align && b.align !== 'left' ? `<w:jc w:val="${b.align === 'justify' ? 'both' : xesc(b.align)}"/>` : '';
       const befXml = b.spaceBefore ? ` w:before="${Math.round((b.spaceBefore / 1.333) * 20)}"` : '';
-      const spc = `<w:spacing${befXml} w:after="${Math.round(((b.spaceAfter || 0) / 1.333) * 20)}" w:line="${Math.round((b.lineSpacing || 1.15) * 240)}" w:lineRule="auto"/>`;
+      const lRule = b.lineRule || 'auto';
+      const lVal = (lRule === 'exact' || lRule === 'atLeast') && b.linePx ? Math.round((b.linePx / 1.333) * 20) : Math.round((b.lineSpacing || 1.15) * 240);
+      const spc = `<w:spacing${befXml} w:after="${Math.round(((b.spaceAfter || 0) / 1.333) * 20)}" w:line="${lVal}" w:lineRule="${xesc(lRule)}"/>`;
       const indL = b.indentLeft ? ` w:left="${Math.round((b.indentLeft / 1.333) * 20)}"` : '';
       const indF = b.firstLine ? ` w:firstLine="${Math.round((b.firstLine / 1.333) * 20)}"` : '';
       const indH = b.hanging ? ` w:hanging="${Math.round((b.hanging / 1.333) * 20)}"` : '';
@@ -796,12 +1162,13 @@
       return `<w:p><w:pPr>${pStyle}${numPr}${spc}${ind}${jc}</w:pPr>${runsXml}</w:p>`;
     }).join('');
 
-    const sectPr = model.pageSetup.origSectXml && !model.pageSetup._customPageSetup
-      ? model.pageSetup.origSectXml
+    const tailSect = model.tailSectSetup || model.pageSetup;
+    const sectPr = tailSect.origSectXml && !model.pageSetup._customPageSetup
+      ? tailSect.origSectXml
       : `<w:sectPr><w:pgSz w:w="${Math.round((model.pageSetup.w / 1.333) * 20)}" w:h="${Math.round((model.pageSetup.h / 1.333) * 20)}"/><w:pgMar w:top="${Math.round((model.pageSetup.mt / 1.333) * 20)}" w:right="${Math.round((model.pageSetup.mr / 1.333) * 20)}" w:bottom="${Math.round((model.pageSetup.mb / 1.333) * 20)}" w:left="${Math.round((model.pageSetup.ml / 1.333) * 20)}" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
 
     z.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>${bodyXml}${sectPr}</w:body></w:document>`);
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w10="urn:schemas-microsoft-com:office:word" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><w:body>${bodyXml}${sectPr}</w:body></w:document>`);
 
     const ctFile = resolveZipFile(z, '[Content_Types].xml');
     if (ctFile) {
@@ -831,7 +1198,7 @@
       .ow-wm span{font-size:64px;font-weight:800;color:rgba(148,163,184,.22);transform:rotate(-38deg);white-space:nowrap;user-select:none}
       .ow-crop{position:absolute;width:12px;height:12px;border-color:#cbd5e1;border-style:solid;pointer-events:none}
       .ow-crop.tl{border-width:1px 0 0 1px}.ow-crop.tr{border-width:1px 1px 0 0}.ow-crop.bl{border-width:0 0 1px 1px}.ow-crop.br{border-width:0 1px 1px 0}
-      .ow-p{margin:0;outline:none;min-height:14px;word-wrap:break-word;cursor:text}
+      .ow-pgbd{position:absolute;pointer-events:none;box-sizing:border-box;z-index:1}
       .ow-tc-txt{outline:none;min-height:14px;word-wrap:break-word;white-space:pre-wrap;cursor:text}
       .ow-textbox{position:relative;margin:8px 0;padding:8px 10px;background:transparent;border:1px solid transparent;border-radius:3px;min-height:38px;color:#111111;outline:none;-webkit-tap-highlight-color:transparent}
       .ow-textbox.sel{border:1px solid #2f6bff}
@@ -858,8 +1225,16 @@
       .ow-tblgrid-cell.on{background:rgba(47,107,255,.45);border-color:#2f6bff}
       .ow-img-box{position:relative;display:inline-block;margin:3px 0;max-width:100%;touch-action:none;user-select:none}
       .ow-img-box.floating{position:absolute;z-index:4;margin:0}
+      .ow-img-box.float-l{float:left;margin:4px 12px 4px 0;z-index:4}
+      .ow-img-box.float-r{float:right;margin:4px 0 4px 12px;z-index:4}
       .ow-img-box.behind{z-index:0}
       .ow-img-box.sel{outline:2px solid #2f6bff;outline-offset:2px;z-index:12}
+      .ow-img-flow{position:relative;width:100%;margin:4px 0}
+      .ow-img-anchor{position:relative;width:100%;height:0;overflow:visible}
+      .ow-tbl-row{position:relative;width:100%;margin:4px 0}
+      .ow-cols{display:grid;gap:18px;align-items:start;width:100%}
+      .ow-col{min-width:0}
+      .ow-p{margin:0;outline:none;min-height:14px;word-wrap:break-word;white-space:pre-wrap;cursor:text}
       .ow-img-clip{width:100%;height:100%;overflow:hidden;position:relative;pointer-events:none}
       .ow-img-box img{display:block;width:100%;height:100%;object-fit:fill;pointer-events:none}
       .ow-pg-pill{position:absolute;right:26px;bottom:10px;background:rgba(28,29,32,.92);color:#e5e7eb;font-size:11.5px;font-weight:700;padding:5px 11px;border-radius:14px;border:1px solid rgba(255,255,255,.14);z-index:15;cursor:pointer}
@@ -879,6 +1254,8 @@
     let dirty = false;
     let renamed = false;
     let initialSig = '';
+    viewerState._lastEditSaved = false;
+    viewerState._lastEditSaved = false;
     const fitScale = Math.max(0.2, Math.min(1, ((window.innerWidth || 390) - 14) / model.pageSetup.w));
     let zoom = fitScale;
     let committedZoom = fitScale;
@@ -893,10 +1270,32 @@
     let readingMode = false;
     let findState = { active: false, q: '', matchCase: false, wholeWord: false, matches: [], cur: -1, bar: null };
     let recId = window.RECOVERY_MGR ? window.RECOVERY_MGR.makeKey('docx', viewerState.name, viewerState.raw.byteLength) : '';
+    let editRev = 0, savedRev = 0;
 
-    const cloneBlocks = () => model.blocks.map((b) => JSON.parse(JSON.stringify(b)));
+    // Fast structural block clone sharing immutable XML strings/byte arrays by reference
+    const cloneImgFast = (im) => im ? { ...im, crop: im.crop ? { ...im.crop } : null } : im;
+    const cloneTblFast = (tb) => ({
+      ...tb,
+      colWidths: tb.colWidths ? tb.colWidths.slice() : [],
+      tblp: tb.tblp ? { ...tb.tblp } : null,
+      rows: (tb.rows || []).map((row) => (row || []).map((c) => (typeof c === 'string' ? c : {
+        ...c,
+        borders: c.borders ? { ...c.borders } : null,
+        images: Array.isArray(c.images) ? c.images.map(cloneImgFast) : [],
+        nestedTables: Array.isArray(c.nestedTables) ? c.nestedTables.map(cloneTblFast) : []
+      })))
+    });
+    const cloneBlockFast = (b) => {
+      if (!b || typeof b !== 'object') return b;
+      if (b.kind === 'para') return { ...b, runs: (b.runs || []).map((r) => ({ ...r })) };
+      if (b.kind === 'image') return cloneImgFast(b);
+      if (b.kind === 'table') return cloneTblFast(b);
+      return { ...b };
+    };
+    const cloneBlocks = () => model.blocks.map(cloneBlockFast);
+    const cloneHistorySnap = () => ({ rev: editRev, blocks: cloneBlocks() });
     const syncDirtyState = () => {
-      dirty = renamed || (!!initialSig && JSON.stringify(model.blocks) !== initialSig);
+      dirty = renamed || (editRev !== savedRev);
       if (window.RECOVERY_MGR && recId) {
         if (dirty) window.RECOVERY_MGR.markDirty(recId);
         else window.RECOVERY_MGR.clearSession(recId);
@@ -906,14 +1305,13 @@
       }
       return dirty;
     };
-    initialSig = JSON.stringify(model.blocks);
     const pushHist = () => {
-      hist.push(cloneBlocks());
+      hist.push(cloneHistorySnap());
+      editRev++;
       dirty = true;
       shell.syncUndoRedo(hist.canUndo(), hist.canRedo());
       shell.setSaveState(true, 'Save');
       if (window.RECOVERY_MGR && recId) window.RECOVERY_MGR.markDirty(recId);
-      queueMicrotask(() => syncDirtyState());
     };
 
     const ensureCaretNow = () => {
@@ -1080,12 +1478,17 @@
       syncTblBar();
     };
 
-    const fullCharCount = () => model.blocks.reduce((sum, b) => {
-      if (b.kind === 'para') return sum + b.runs.reduce((s, r) => s + (r.text || '').length, 0);
-      if (b.kind === 'textbox' && b.userEdited) return sum + (b.text || '').length;
-      if (b.kind === 'table') return sum + b.rows.flat().map(tblCellText).join('').length;
-      return sum;
-    }, 0);
+    let _cachedCharTotal = null;
+    const recomputeCharCount = () => {
+      _cachedCharTotal = model.blocks.reduce((sum, b) => {
+        if (b.kind === 'para') return sum + b.runs.reduce((s, r) => s + (r.text || '').length, 0);
+        if (b.kind === 'textbox' && b.userEdited) return sum + (b.text || '').length;
+        if (b.kind === 'table') return sum + b.rows.flat().map(tblCellText).join('').length;
+        return sum;
+      }, 0);
+      return _cachedCharTotal;
+    };
+    const fullCharCount = (forceRecalc = false) => (_cachedCharTotal === null || forceRecalc) ? recomputeCharCount() : _cachedCharTotal;
 
     const getSelectedImage = () => {
       if (!selectedImgRef) return null;
@@ -1114,30 +1517,67 @@
       return true;
     };
 
+    const classifyWordImg = (im, ps, capW) => {
+      if (!im || !im.floating) return 'inline';
+      const isPageAbs = im.rv === 'page' || im.rv === 'margin' || im.rv === 'topMargin' || im.rv === 'bottomMargin';
+      if (isPageAbs) return 'abs';
+      if (im.wrap === 'behind') return 'anchor';
+      const avail = capW || Math.max(120, (ps?.w || 595) - (ps?.ml || 72) - (ps?.mr || 72));
+      if (im.wrap === 'square' && (im.w || 0) <= avail * 0.65) {
+        if (im.ax === 'right' || (!im.ax && (im.x || 0) > avail * 0.25)) return 'float-r';
+        if (im.ax === 'left' || (!im.ax && (im.x || 0) <= avail * 0.25)) return 'float-l';
+      }
+      const isFlow = im.wrap === 'topBottom' || (im.wrap === 'square' && (im.ax === 'center' || !im.ax || (im.w || 0) > avail * 0.65));
+      return isFlow ? 'flow' : 'anchor';
+    };
+
     const paginateBlocks = () => {
       let curPs = model.pageSetup;
       let maxH = Math.max(120, curPs.h - curPs.mt - curPs.mb);
       const pages = [{ sect: curPs, items: [] }];
-      let curH = 0, lastAfter = 0, justAutoBroke = false;
+      let curH = 0, lastAfter = 0, lastPStyle = '', lastCtx = false, justAutoBroke = false, justSectBroke = false;
+      let fltRowState = null, fltRowSeq = 0;
+      const flushFltRow = () => {
+        if (!fltRowState) return;
+        curH = Math.max(curH, fltRowState.baseH + fltRowState.maxH + 6);
+        fltRowState = null;
+      };
       const newPage = (sect) => {
+        flushFltRow();
         if (sect) curPs = sect;
         maxH = Math.max(120, curPs.h - curPs.mt - curPs.mb);
         pages.push({ sect: curPs, items: [] });
-        curH = 0; lastAfter = 0;
+        curH = 0; lastAfter = 0; lastPStyle = ''; lastCtx = false;
       };
       const estParaH = (b) => {
-        const txt = b.runs.map((r) => r.text).join('');
-        const r0 = b.runs[0] || {};
-        const szPt = r0.fontSize || 11;
-        const szPx = Math.round(szPt * 1.333);
-        const fCss = `${r0.italic ? 'italic ' : ''}${r0.bold ? '700 ' : ''}${szPx}px ${wordFontCss(r0.fontName)}`;
-        const cw = Math.max(80, curPs.w - curPs.ml - curPs.mr - (b.indentLeft || 0) - (b.list ? 18 : 0));
-        let lines = 1;
-        if (txt) {
-          const w = wordMeasureW(txt, fCss);
-          lines = Math.max(1, Math.ceil(w / cw));
+        const cw = Math.max(80, (curPs.w - curPs.ml - curPs.mr - (b.indentLeft || 0) - (b.list ? 18 : 0)) / Math.max(1, curPs.cols || 1));
+        const lrKey = `${cw}|${b.lineRule || ''}|${b.linePx || 0}|${b.lineSpacing || 1.15}`;
+        if (b._estH > 0 && b._estKey === lrKey) return b._estH;
+        const runs = b.runs || [];
+        const txt = runs.map((r) => r.text).join('');
+        let maxSzPx = 15, totW = 0;
+        for (const r of runs) {
+          const szPx = Math.round((r.fontSize || 11) * 1.333);
+          if (szPx > maxSzPx) maxSzPx = szPx;
+          if (r.text) {
+            const fCss = `${r.italic ? 'italic ' : ''}${r.bold ? '700 ' : ''}${szPx}px ${wordFontCss(r.fontName)}`;
+            totW += wordMeasureW(r.text, fCss);
+          }
         }
-        return lines * szPx * (b.lineSpacing || 1.15);
+        if (!runs.length) maxSzPx = 15;
+        let explicitLines = 1;
+        if (txt) {
+          const splitN = txt.split('\n');
+          explicitLines = splitN.length > 1
+            ? splitN.reduce((acc, s) => acc + Math.max(1, Math.ceil((totW * (s.length / Math.max(1, txt.length))) / cw)), 0)
+            : Math.max(1, Math.ceil(totW / cw));
+        }
+        const resH = ((b.lineRule === 'exact' || b.lineRule === 'atLeast') && b.linePx)
+          ? explicitLines * (b.lineRule === 'exact' ? b.linePx : Math.max(b.linePx, maxSzPx))
+          : explicitLines * maxSzPx * (b.lineSpacing || 1.15);
+        b._estH = resH;
+        b._estKey = lrKey;
+        return resH;
       };
       const estRowH = (tbl, row) => {
         const availW = tblAvailW();
@@ -1146,10 +1586,13 @@
         row.forEach((cell, ci) => {
           if (!cell || cell.hMerged || cell.vMergeCont) return;
           if (cell.minRowH) maxHCell = Math.max(maxHCell, cell.minRowH);
-          const colW = Math.max(24, ((tbl.colWidths && tbl.colWidths[ci]) || Math.floor(availW / nc)) - 10);
+          const span = Math.max(1, cell.colspan || 1);
+          let spanW = 0;
+          for (let k = 0; k < span; k++) spanW += ((tbl.colWidths && tbl.colWidths[ci + k]) || Math.floor(availW / nc));
+          const colW = Math.max(24, spanW - 10);
           const txt = tblCellText(cell);
-          const fPx = Math.round((cell.fontSize || 11) * 1.2);
-          const fCss = `${cell.bold ? '700 ' : ''}${fPx}px ${wordFontCss('Calibri')}`;
+          const fPx = Math.round((cell.fontSize || 11) * 1.333);
+          const fCss = `${cell.italic ? 'italic ' : ''}${cell.bold ? '700 ' : ''}${fPx}px ${wordFontCss(cell.fontName || 'Calibri')}`;
           let cellH = 8;
           if (Array.isArray(cell.images) && cell.images.length) {
             for (const im of cell.images) {
@@ -1167,7 +1610,7 @@
             for (const ln of txt.split('\n')) {
               lines += Math.max(1, Math.ceil(Math.max(1, wordMeasureW(ln, fCss)) / colW));
             }
-            cellH += lines * (fPx * 1.24);
+            cellH += lines * (fPx * 1.2);
           }
           maxHCell = Math.max(maxHCell, cellH);
         });
@@ -1175,14 +1618,61 @@
       };
       model.blocks.forEach((b, idx) => {
         if (b.kind === 'pagebreak') {
-          if (b.sectSetup || (!justAutoBroke && pages[pages.length - 1].items.length > 0)) {
-            newPage(b.sectSetup || curPs);
+          if (b.sectSetup) {
+            const isCont = b.sectSetup.type === 'continuous' && Math.abs((b.sectSetup.w || curPs.w) - curPs.w) < 2;
+            if (isCont) {
+              flushFltRow();
+              curPs = b.sectSetup;
+              maxH = Math.max(120, curPs.h - curPs.mt - curPs.mb);
+              if (pages[pages.length - 1].items.length === 0) pages[pages.length - 1].sect = curPs;
+              justAutoBroke = false; justSectBroke = false;
+              return;
+            }
+            if (pages[pages.length - 1].items.length > 0) newPage(b.sectSetup);
+            else { curPs = b.sectSetup; maxH = Math.max(120, curPs.h - curPs.mt - curPs.mb); pages[pages.length - 1].sect = curPs; }
+            justAutoBroke = false; justSectBroke = true;
+            return;
           }
-          justAutoBroke = false;
+          if (!justAutoBroke && !justSectBroke && pages[pages.length - 1].items.length > 0) {
+            newPage(curPs);
+          }
+          justAutoBroke = false; justSectBroke = false;
+          return;
+        }
+        if (b.kind === 'colbreak') {
+          pages[pages.length - 1].items.push({ b, idx });
           return;
         }
         if (b.kind === 'table' && (b.rows || []).length) {
-          const rHeights = b.rows.map((r) => estRowH(b, r));
+          const rHeights = b._rHeights && b._rHKey === curPs.w ? b._rHeights : (b._rHKey = curPs.w, b._rHeights = b.rows.map((r) => estRowH(b, r)));
+          const totTblH = rHeights.reduce((a, c) => a + c, 0);
+          if (b.tblp && b.tblp.va !== 'page') {
+            const availW = Math.max(120, curPs.w - curPs.ml - curPs.mr);
+            const totW = (b.colWidths || []).reduce((s, w) => s + w, 0) || 120;
+            const refW = b.tblp.ha === 'page' ? curPs.w : availW;
+            let fx = b.tblp.ha === 'page' ? -curPs.ml : 0;
+            if (b.tblp.xSpec === 'center') fx += Math.round((refW - totW) / 2);
+            else if (b.tblp.xSpec === 'right') fx += Math.max(0, refW - totW);
+            else if (b.tblp.x != null) fx += b.tblp.x;
+            fx = Math.max(0, Math.min(Math.max(0, availW - totW), fx));
+            const x2 = fx + totW;
+            const collidesX = fltRowState && fltRowState.rects.some((rc) => Math.min(x2, rc.x2) - Math.max(fx, rc.x1) > 4);
+            const largeY = fltRowState && Math.abs((b.tblp.y || 0) - fltRowState.baseY) > 28;
+            if (collidesX || largeY) flushFltRow();
+            if (!fltRowState) {
+              if (pages[pages.length - 1].items.length > 0 && curH + totTblH > maxH) {
+                newPage(curPs); justAutoBroke = true;
+              }
+              fltRowSeq++;
+              fltRowState = { id: fltRowSeq, baseH: curH, maxH: 0, baseY: b.tblp.y || 0, rects: [] };
+            }
+            fltRowState.maxH = Math.max(fltRowState.maxH, totTblH + Math.max(0, (b.tblp.y || 0) - fltRowState.baseY));
+            fltRowState.rects.push({ x1: fx, x2 });
+            pages[pages.length - 1].items.push({ b, idx, rowStart: 0, rowEnd: b.rows.length - 1, fltRowId: fltRowState.id, fltX: fx, fltY: Math.max(0, (b.tblp.y || 0) - fltRowState.baseY), fltH: totTblH });
+            justAutoBroke = false; justSectBroke = false;
+            return;
+          }
+          flushFltRow();
           const hdrH = rHeights[0] || 28;
           let rStart = 0;
           while (rStart < b.rows.length) {
@@ -1202,27 +1692,36 @@
             }
             pages[pages.length - 1].items.push({ b, idx, rowStart: rStart, rowEnd: rEnd - 1 });
             curH += sliceH + 8;
-            lastAfter = 0;
-            justAutoBroke = false;
+            lastAfter = 0; lastPStyle = ''; lastCtx = false;
+            justAutoBroke = false; justSectBroke = false;
             rStart = rEnd;
             if (rStart < b.rows.length) { newPage(curPs); justAutoBroke = true; }
           }
           return;
         }
+        flushFltRow();
         let estH = 22, bef = 0, aft = 0;
         if (b.kind === 'para') {
-          bef = curH > 0 ? Math.max(0, (b.spaceBefore || 0) - lastAfter) : 0;
+          if (b.contextualSpacing && lastCtx && b.pStyle === lastPStyle) {
+            bef = 0;
+            curH = Math.max(0, curH - lastAfter);
+          } else {
+            bef = curH > 0 ? Math.max(0, (b.spaceBefore || 0) - lastAfter) : 0;
+          }
           estH = estParaH(b);
           aft = b.spaceAfter || 0;
         } else if (b.kind === 'textbox') {
           estH = Math.max(44, Math.ceil(((b.text || '').length || 16) / 36) * 20 + 18);
         } else if (b.kind === 'image') {
-          if (b.floating) {
+          const imMode = classifyWordImg(b, curPs);
+          if (imMode === 'abs' || imMode === 'anchor' || imMode === 'float-l' || imMode === 'float-r') {
             pages[pages.length - 1].items.push({ b, idx });
-            justAutoBroke = false;
             return;
           }
-          estH = (b.h || 140) + 6;
+          const avail = Math.max(120, curPs.w - curPs.ml - curPs.mr);
+          const dispW = Math.min(b.w || 200, avail);
+          const dispH = (b.w && dispW !== b.w) ? Math.max(16, Math.round((b.h || 150) * (dispW / b.w))) : (b.h || 150);
+          estH = dispH + (b.distB || 6) + (imMode === 'flow' ? Math.max(0, Math.min(80, b.top || 0)) : 4);
         }
 
         if (pages[pages.length - 1].items.length > 0 && (curH + bef + estH + (b.keepNext ? 28 : 0) > maxH)) {
@@ -1233,8 +1732,12 @@
         pages[pages.length - 1].items.push({ b, idx });
         curH += bef + estH + aft;
         lastAfter = aft;
-        justAutoBroke = false;
+        lastPStyle = b.kind === 'para' ? (b.pStyle || '') : '';
+        lastCtx = !!(b.kind === 'para' && b.contextualSpacing);
+        justAutoBroke = false; justSectBroke = false;
       });
+      flushFltRow();
+      if (pages.length > 1 && pages[pages.length - 1].items.length === 0) pages.pop();
       return pages;
     };
 
@@ -1265,6 +1768,7 @@
     const exitKeyboardMode = (restoreScroll = true) => {
       kbdOpen = false;
       shell.setKeyboardBar(false);
+      if (tblSel) { tblSel = null; paintTblSelOnly(); }
       updateCaretDrop();
       if (document.activeElement && vp.contains(document.activeElement)) {
         document.activeElement.blur();
@@ -1436,14 +1940,15 @@
     const syncVirtualWindow = (force = false) => {
       const cur = curPageIdx;
       const papers = stack.children;
-      const hi = Math.min(papers.length - 1, cur + 2);
-      const lo = Math.max(0, cur - 2);
+      const radius = force ? 2 : 1;
+      const hi = Math.min(papers.length - 1, cur + radius);
+      const lo = Math.max(0, cur - radius);
       for (let i = 0; i < papers.length; i++) {
         const pgEl = papers[i];
         if (!pgEl) continue;
         const keep = (i >= lo && i <= hi) || (pgEl.dataset.hasAct === '1');
         if (keep && !pgEl._hydrated) hydrateWordPage(pgEl, i);
-        else if (!keep && pgEl._hydrated && papers.length > 6 && !force) dehydrateWordPage(pgEl, i);
+        else if (!keep && pgEl._hydrated && papers.length > 6 && !force && Math.abs(i - cur) > 3) dehydrateWordPage(pgEl, i);
       }
     };
 
@@ -1509,22 +2014,70 @@
       return selectedImgRef.ti === ref.ti && selectedImgRef.ri === ref.ri && selectedImgRef.ci === ref.ci && selectedImgRef.imi === ref.imi;
     };
 
-    const createWordImgElement = (im, ref, maxW) => {
+    const createWordImgElement = (im, ref, maxW, psOverride = null) => {
       const box = document.createElement('div');
       const isSel = isImgSelected(ref);
-      const wrapCls = im.floating || im.wrap === 'behind' || im.wrap === 'front' ? (' floating' + (im.wrap === 'behind' ? ' behind' : '')) : '';
+      const ps = psOverride || model.pageSetup;
+      const capW = maxW || Math.max(120, ps.w - ps.ml - ps.mr);
+      const imMode = classifyWordImg(im, ps, capW);
+      const isPageAbs = imMode === 'abs';
+      const isFlowSlot = imMode === 'flow';
+      const isParaAnchor = imMode === 'anchor';
+      const isFloatWrap = imMode === 'float-l' || imMode === 'float-r';
+      const wrapCls = (isPageAbs || isParaAnchor)
+        ? (' floating' + (im.wrap === 'behind' ? ' behind' : ''))
+        : (imMode === 'float-l' ? ' float-l' : (imMode === 'float-r' ? ' float-r' : ''));
       box.className = 'ow-img-box' + wrapCls + (isSel ? ' sel' : '');
       box.dataset.owImg = '1';
+      box.dataset.imgMode = imMode;
       box.contentEditable = 'false';
       if (ref.kind === 'block') box.dataset.ii = ref.bi;
       else { box.dataset.ti = ref.ti; box.dataset.ri = ref.ri; box.dataset.ci = ref.ci; box.dataset.imi = ref.imi; }
 
-      const dispW = maxW && !im.floating ? Math.min(im.w || 200, maxW) : (im.w || 200);
+      const dispW = (!isPageAbs || im.w > ps.w - 16) ? Math.min(im.w || 200, isPageAbs ? ps.w - 16 : capW) : (im.w || 200);
       const dispH = (im.w && dispW !== im.w) ? Math.max(16, Math.round((im.h || 150) * (dispW / im.w))) : (im.h || 150);
+      box.dataset.dispH = String(dispH);
       const rot = im.angle != null ? im.angle : (im.rot || 0);
       const scaleFlip = (im.flipH || im.flipV) ? ` scale(${im.flipH ? -1 : 1},${im.flipV ? -1 : 1})` : '';
       const tx = (im.offsetX || 0), ty = (im.offsetY || 0);
-      const posCss = im.floating ? `left:${im.x || 0}px;top:${im.top || 0}px;` : '';
+      let posCss = '';
+      if (isPageAbs) {
+        let px = im.x || 0;
+        const availPgW = Math.max(80, ps.w - ps.ml - ps.mr);
+        if (im.ax === 'center') px = im.rh === 'page' ? Math.round((ps.w - dispW) / 2) : Math.round(ps.ml + (availPgW - dispW) / 2);
+        else if (im.ax === 'right') px = im.rh === 'page' ? (ps.w - dispW - 6) : (ps.w - ps.mr - dispW);
+        else if (im.rh !== 'page' && im.rh !== 'leftMargin') px = ps.ml + px;
+        px = Math.max(4, Math.min(ps.w - dispW - 4, px));
+
+        let py = im.top || 0;
+        const availPgH = Math.max(120, ps.h - ps.mt - ps.mb);
+        if (im.ay === 'center') py = im.rv === 'page' ? Math.round((ps.h - dispH) / 2) : Math.round(ps.mt + (availPgH - dispH) / 2);
+        else if (im.ay === 'bottom') py = im.rv === 'page' ? (ps.h - dispH - 6) : (ps.h - ps.mb - dispH);
+        else if (im.rv === 'margin') py = ps.mt + py;
+        else if (im.rv === 'bottomMargin') py = ps.h - ps.mb + py;
+        py = Math.max(4, Math.min(ps.h - dispH - 4, py));
+        posCss = `left:${px}px;top:${py}px;`;
+      } else if (isParaAnchor) {
+        let px = im.x || 0;
+        if (im.ax === 'center' || (!im.x && im.pAlign === 'center')) px = Math.round((capW - dispW) / 2);
+        else if (im.ax === 'right' || (!im.x && im.pAlign === 'right')) px = Math.max(0, capW - dispW);
+        else if (im.rh === 'page') px = px - ps.ml;
+        else if (im.rh === 'leftMargin') px = px - ps.ml;
+        px = Math.max(-ps.ml + 6, Math.min(capW + ps.mr - dispW - 6, px));
+        const py = Math.max(-ps.mt, Math.min(ps.h - dispH, im.top || 0));
+        posCss = `left:${px}px;top:${py}px;`;
+      } else if (isFloatWrap) {
+        posCss = '';
+      } else {
+        const isCtr = im.ax === 'center' || (isFlowSlot && !im.x && im.pAlign === 'center') || (!im.floating && im.pAlign === 'center');
+        const isRgt = im.ax === 'right' || (!im.floating && im.pAlign === 'right');
+        const alignCss = isCtr
+          ? 'display:block;margin:4px auto;'
+          : (isRgt
+            ? 'display:block;margin:4px 0 4px auto;'
+            : (isFlowSlot ? `display:block;margin:4px 0 4px ${Math.max(0, Math.min(capW - dispW, im.rh === 'page' ? (im.x - ps.ml) : (im.x || 0)))}px;` : ''));
+        posCss = alignCss;
+      }
       box.style.cssText = `${posCss}width:${dispW}px;height:${dispH}px;opacity:${im.opacity ?? 1};transform:translate3d(${tx}px,${ty}px,0) rotate(${rot}deg)${scaleFlip}`;
 
       const src = im.dataUrl || (model.mediaMap[im.rid] && model.mediaMap[im.rid].dataUrl) || '';
@@ -1654,6 +2207,18 @@
           <div class="ow-crop bl" style="left:${ps.ml - 12}px;bottom:${ps.mb - 12}px"></div>
           <div class="ow-crop br" style="right:${ps.mr - 12}px;bottom:${ps.mb - 12}px"></div>`;
       }
+      if (ps.pgBd) {
+        const bdEl = document.createElement('div');
+        bdEl.className = 'ow-pgbd';
+        const gS = (sd) => ps.pgBd[sd] ? `${ps.pgBd[sd].w}px solid ${ps.pgBd[sd].c}` : '0 solid transparent';
+        const pad = 24;
+        const bx1 = ps.pgBd.left ? (ps.pgBd.left.offPage ? Math.min(pad, ps.pgBd.left.sp) : Math.max(6, ps.ml - ps.pgBd.left.sp)) : ps.ml;
+        const bx2 = ps.pgBd.right ? (ps.pgBd.right.offPage ? Math.min(pad, ps.pgBd.right.sp) : Math.max(6, ps.mr - ps.pgBd.right.sp)) : ps.mr;
+        const by1 = ps.pgBd.top ? (ps.pgBd.top.offPage ? Math.min(pad, ps.pgBd.top.sp) : Math.max(6, ps.mt - ps.pgBd.top.sp)) : ps.mt;
+        const by2 = ps.pgBd.bottom ? (ps.pgBd.bottom.offPage ? Math.min(pad, ps.pgBd.bottom.sp) : Math.max(6, ps.mb - ps.pgBd.bottom.sp)) : ps.mb;
+        bdEl.style.cssText = `left:${bx1}px;right:${bx2}px;top:${by1}px;bottom:${by2}px;border-top:${gS('top')};border-right:${gS('right')};border-bottom:${gS('bottom')};border-left:${gS('left')}`;
+        pgEl.appendChild(bdEl);
+      }
       // Headers & Footers & Watermark
       const hfObj = ps.hf || {};
       const isEven = ((pi + 1) % 2 === 0);
@@ -1681,6 +2246,27 @@
           }).join('');
           pgEl.appendChild(hfEl);
         }
+        if (part.images && part.images.length) {
+          for (const him of part.images) {
+            if (!him.dataUrl) continue;
+            const himEl = document.createElement('img');
+            himEl.src = him.dataUrl;
+            himEl.decoding = 'async';
+            const hw = Math.min(him.w || 120, ps.w - 12);
+            const hh = him.w && hw !== him.w ? Math.round((him.h || 100) * (hw / him.w)) : (him.h || 100);
+            let hx = him.x || 0, hy = him.top || 0;
+            const avW = Math.max(80, ps.w - ps.ml - ps.mr);
+            if (him.ax === 'center') hx = him.rh === 'page' ? Math.round((ps.w - hw) / 2) : Math.round(ps.ml + (avW - hw) / 2);
+            else if (him.ax === 'right') hx = him.rh === 'page' ? (ps.w - hw - 6) : (ps.w - ps.mr - hw);
+            else if (him.rh !== 'page' && him.rh !== 'leftMargin') hx = ps.ml + hx;
+            if (him.ay === 'center') hy = Math.round((ps.h - hh) / 2);
+            else if (him.ay === 'bottom') hy = kind === 'f' ? Math.max(6, ps.h - hh - (ps.fd || 24)) : (ps.h - hh - 8);
+            else if (kind === 'h') hy = (him.rv === 'page' ? 0 : Math.max(6, ps.hd || 24)) + hy;
+            else hy = Math.max(6, ps.h - ps.mb + hy);
+            himEl.style.cssText = `position:absolute;left:${Math.max(4, Math.min(ps.w - hw - 4, hx))}px;top:${Math.max(4, Math.min(ps.h - hh - 4, hy))}px;width:${hw}px;height:${hh}px;opacity:${him.opacity ?? 1};pointer-events:none;z-index:${him.behindDoc ? 0 : 2};object-fit:contain;${him.rot ? `transform:rotate(${him.rot}deg);` : ''}`;
+            pgEl.appendChild(himEl);
+          }
+        }
       }
       if (model.watermark) {
         const wm = document.createElement('div');
@@ -1690,9 +2276,44 @@
       }
 
       const items = pageObj.items || [];
-      let prevAfter = 0;
+      let prevAfter = 0, prevPStyle = '', prevCtx = false, lastParaDom = null;
+      const runCss = (r) => {
+        const rSz = Math.round((r.fontSize || 11) * 1.333);
+        const deco = [r.underline ? 'underline' : '', r.strike ? 'line-through' : ''].filter(Boolean).join(' ');
+        return `font-family:${wordFontCss(r.fontName)};font-size:${rSz}px;font-weight:${r.bold ? 700 : 400};font-style:${r.italic ? 'italic' : 'normal'};color:${r.color || '#111'};${r.highlight ? `background:${r.highlight};` : ''}${deco ? `text-decoration:${deco};` : ''}${r.vertAlign === 'superscript' ? 'vertical-align:super;font-size:0.72em;' : (r.vertAlign === 'subscript' ? 'vertical-align:sub;font-size:0.72em;' : '')}`;
+      };
+      const fltRowWraps = new Map();
+      let activeColsWrap = null, activeColEl = null, curColSlot = 0;
+      const hostFor = (item) => {
+        if ((ps.cols || 1) > 1 && item.b.kind !== 'table') {
+          if (!activeColsWrap) {
+            activeColsWrap = document.createElement('div');
+            activeColsWrap.className = 'ow-cols';
+            activeColsWrap.style.gridTemplateColumns = `repeat(${ps.cols},minmax(0,1fr))`;
+            curColSlot = 0;
+            activeColEl = document.createElement('div');
+            activeColEl.className = 'ow-col';
+            activeColsWrap.appendChild(activeColEl);
+            pgEl.appendChild(activeColsWrap);
+          }
+          return activeColEl;
+        }
+        activeColsWrap = null; activeColEl = null;
+        return pgEl;
+      };
       for (const item of items) {
         const { b, idx } = item;
+        if (b.kind === 'colbreak') {
+          if (activeColsWrap && curColSlot + 1 < (ps.cols || 1)) {
+            curColSlot++;
+            activeColEl = document.createElement('div');
+            activeColEl.className = 'ow-col';
+            activeColsWrap.appendChild(activeColEl);
+          }
+          prevAfter = 0;
+          continue;
+        }
+        const targetHost = hostFor(item);
         if (b.kind === 'para') {
           const p = document.createElement('div');
           p.className = 'ow-p';
@@ -1700,18 +2321,28 @@
           p.dataset.bi = idx;
           const r0 = b.runs[0] || {};
           const szPx = Math.round((r0.fontSize || 11) * 1.333);
-          const mt = Math.max(0, (b.spaceBefore || 0) - prevAfter);
+          const ctxHit = !!(b.contextualSpacing && prevCtx && b.pStyle === prevPStyle);
+          if (ctxHit && lastParaDom) lastParaDom.style.marginBottom = '0px';
+          const mt = ctxHit ? 0 : Math.max(0, (b.spaceBefore || 0) - prevAfter);
           const ti = (b.firstLine || 0) - (b.hanging || 0);
-          p.style.cssText = `text-align:${b.align || 'left'};line-height:${b.lineSpacing || 1.15};margin-top:${mt}px;margin-bottom:${b.spaceAfter || 0}px;padding-left:${b.indentLeft || 0}px;text-indent:${ti}px;font-family:${wordFontCss(r0.fontName)};font-size:${szPx}px;font-weight:${r0.bold ? 700 : 400};font-style:${r0.italic ? 'italic' : 'normal'};color:${r0.color || '#111'};${r0.highlight ? `background:${r0.highlight};` : ''}`;
+          const lhCss = ((b.lineRule === 'exact' || b.lineRule === 'atLeast') && b.linePx) ? `${b.linePx}px` : String(b.lineSpacing || 1.15);
+          p.style.cssText = `text-align:${b.align || 'left'};line-height:${lhCss};margin-top:${mt}px;margin-bottom:${b.spaceAfter || 0}px;padding-left:${b.indentLeft || 0}px;text-indent:${ti}px;font-family:${wordFontCss(r0.fontName)};font-size:${szPx}px;font-weight:${r0.bold ? 700 : 400};font-style:${r0.italic ? 'italic' : 'normal'};color:${r0.color || '#111'};${r0.highlight ? `background:${r0.highlight};` : ''}`;
           prevAfter = b.spaceAfter || 0;
+          prevPStyle = b.pStyle || '';
+          prevCtx = !!b.contextualSpacing;
+          lastParaDom = p;
           const prefix = b.list === 'bullet' ? '• ' : b.list === 'number' ? `${idx + 1}. ` : '';
           const plain = b.runs.map((r) => r.text).join('');
           if (findState.active && findState.matches.length) p.innerHTML = esc(prefix) + buildHlHtml(plain, idx, '');
-          else p.textContent = prefix + plain;
-          if (r0.underline || r0.strike) p.style.textDecoration = [r0.underline ? 'underline' : '', r0.strike ? 'line-through' : ''].filter(Boolean).join(' ');
-          pgEl.appendChild(p);
+          else if (b.runs.length > 1) {
+            p.innerHTML = (prefix ? `<span class="ow-run-pfx">${esc(prefix)}</span>` : '') + b.runs.map((r, ri) => `<span class="ow-run" data-ri="${ri}" style="${runCss(r)}">${esc(r.text || '')}</span>`).join('');
+          } else {
+            p.textContent = prefix + plain;
+          }
+          if (b.runs.length <= 1 && (r0.underline || r0.strike)) p.style.textDecoration = [r0.underline ? 'underline' : '', r0.strike ? 'line-through' : ''].filter(Boolean).join(' ');
+          targetHost.appendChild(p);
         } else if (b.kind === 'textbox') {
-          prevAfter = 0;
+          prevAfter = 0; prevPStyle = ''; prevCtx = false; lastParaDom = null;
           const tb = document.createElement('div');
           tb.className = 'ow-textbox' + (selectedTbIdx === idx ? ' sel' : '');
           tb.dataset.tbi = idx;
@@ -1725,12 +2356,29 @@
           else txtEl.textContent = b.text || '';
           tb.appendChild(txtEl);
           ['tl', 'tr', 'bl', 'br'].forEach((pos) => { const hd = document.createElement('span'); hd.className = 'ow-textbox-hd ' + pos; tb.appendChild(hd); });
-          pgEl.appendChild(tb);
+          targetHost.appendChild(tb);
         } else if (b.kind === 'image') {
-          prevAfter = 0;
-          pgEl.appendChild(createWordImgElement(b, { kind: 'block', bi: idx }, ps.w - ps.ml - ps.mr));
+          prevAfter = 0; prevPStyle = ''; prevCtx = false; lastParaDom = null;
+          const capW = ps.w - ps.ml - ps.mr;
+          const box = createWordImgElement(b, { kind: 'block', bi: idx }, capW, ps);
+          if (box.dataset.imgMode === 'flow') {
+            const slot = document.createElement('div');
+            slot.className = 'ow-img-flow';
+            slot.style.cssText = `min-height:${(+(box.dataset.dispH || 100)) + (b.distB || 4)}px;margin-top:${Math.max(0, Math.min(80, b.top || 0))}px`;
+            slot.appendChild(box);
+            targetHost.appendChild(slot);
+          } else if (box.dataset.imgMode === 'float-l' || box.dataset.imgMode === 'float-r') {
+            targetHost.appendChild(box);
+          } else if (box.dataset.imgMode === 'anchor') {
+            const anc = document.createElement('div');
+            anc.className = 'ow-img-anchor';
+            anc.appendChild(box);
+            targetHost.appendChild(anc);
+          } else {
+            pgEl.appendChild(box);
+          }
         } else if (b.kind === 'table') {
-          prevAfter = 0;
+          prevAfter = 0; prevPStyle = ''; prevCtx = false; lastParaDom = null;
           const renderTblDom = (tbObj, tblIdx, rStart0, rEnd0, isNested = false, ntIdx = 0, pRi = 0, pCi = 0) => {
             const tbl = document.createElement('table');
             tbl.className = 'ow-tbl' + (isNested ? ' ow-tbl-nested' : '');
@@ -1739,7 +2387,8 @@
             const colsW = Array.from({ length: nc }, (_, ci) => (tbObj.colWidths && tbObj.colWidths[ci]) || Math.floor((ps.w - ps.ml - ps.mr) / nc));
             const totW = colsW.reduce((s, w) => s + w, 0);
             tbl.style.width = totW + 'px';
-            if (tbObj.tblInd && !isNested) {
+            if (!isNested && tbObj.tblJc === 'center') tbl.style.margin = '4px auto';
+            else if (tbObj.tblInd && !isNested) {
               const safeInd = Math.max(12 - ps.ml, tbObj.tblInd);
               tbl.style.marginLeft = safeInd + 'px';
             }
@@ -1781,8 +2430,8 @@
                 const bBot = c.borders?.bottom === 'none' ? '0 solid transparent' : (c.borders?.bottom === 'single' ? `1px solid ${bCol}` : defSide(bm === 'all' || (bm === 'outer' && isLastVisRow)));
                 const bLeft = c.borders?.left === 'none' ? '0 solid transparent' : (c.borders?.left === 'single' ? `1px solid ${bCol}` : defSide(bm === 'all' || (bm === 'outer' && ci === 0)));
                 const bRight = c.borders?.right === 'none' ? '0 solid transparent' : (c.borders?.right === 'single' ? `1px solid ${bCol}` : defSide(bm === 'all' || (bm === 'outer' && endCi >= nc - 1)));
-                const szPx = Math.round((c.fontSize || 11) * 1.2);
-                td.style.cssText = `border-top:${bTop};border-bottom:${bBot};border-left:${bLeft};border-right:${bRight};text-align:${c.hAlign || 'left'};vertical-align:${c.vAlign || 'top'};font-family:${wordFontCss('Calibri')};font-size:${szPx}px;font-weight:${c.bold ? 700 : 400};color:${c.color || '#111111'};${c.fill ? `background-color:${c.fill};` : ''}`;
+                const szPx = Math.round((c.fontSize || 11) * 1.333);
+                td.style.cssText = `border-top:${bTop};border-bottom:${bBot};border-left:${bLeft};border-right:${bRight};text-align:${c.hAlign || 'left'};vertical-align:${c.vAlign || 'top'};font-family:${wordFontCss(c.fontName || 'Calibri')};font-size:${szPx}px;font-weight:${c.bold ? 700 : 400};font-style:${c.italic ? 'italic' : 'normal'};color:${c.color || '#111111'};${c.fill ? `background-color:${c.fill};` : ''}`;
                 if (!isNested && !isRepHdr && tblSel && tblSel.ti === tblIdx && ri >= selMinR && ri <= selMaxR && ci >= selMinC && ci <= selMaxC) {
                   if (isMultiSel) td.classList.add('ow-tbl-sel');
                   if (ri === tblSel.r1 && ci === tblSel.c1) td.classList.add('ow-tbl-cur');
@@ -1826,12 +2475,33 @@
             });
             return tbl;
           };
-          pgEl.appendChild(renderTblDom(b, idx, item.rowStart ?? 0, item.rowEnd ?? ((b.rows || []).length - 1), false));
+          const tblNode = renderTblDom(b, idx, item.rowStart ?? 0, item.rowEnd ?? ((b.rows || []).length - 1), false);
+          if (item.fltRowId) {
+            let rowWrap = fltRowWraps.get(item.fltRowId);
+            if (!rowWrap) {
+              rowWrap = document.createElement('div');
+              rowWrap.className = 'ow-tbl-row';
+              rowWrap.dataset.fltH = '0';
+              fltRowWraps.set(item.fltRowId, rowWrap);
+              pgEl.appendChild(rowWrap);
+            }
+            tblNode.style.position = 'absolute';
+            tblNode.style.margin = '0';
+            tblNode.style.left = (item.fltX || 0) + 'px';
+            tblNode.style.top = (item.fltY || 0) + 'px';
+            const needH = Math.max(+(rowWrap.dataset.fltH || 0), (item.fltY || 0) + (item.fltH || 60) + 4);
+            rowWrap.dataset.fltH = String(needH);
+            rowWrap.style.minHeight = needH + 'px';
+            rowWrap.appendChild(tblNode);
+          } else {
+            pgEl.appendChild(tblNode);
+          }
         }
       }
     }
 
     const renderDoc = (keepFocusIdx = -1, focusTbIdx = -1) => {
+      _cachedCharTotal = null;
       const pages = paginateBlocks();
       lastPages = pages;
       pageCount = pages.length;
@@ -1881,11 +2551,11 @@
     };
 
     const applyWordZoomFrame = (s, tx, ty, pinching) => {
-      const vw = vp.clientWidth || window.innerWidth || 360;
+      const vw = Math.max(200, (vp.clientWidth || window.innerWidth || 360) - 14);
       const cw = Math.max(1, model.pageSetup.w);
       const sw = Math.ceil(cw * s);
       if (sizer) {
-        sizer.style.width = Math.max(vw, sw) + 'px';
+        sizer.style.width = (!pinching && sw <= vw + 2) ? '100%' : (Math.max(vw, sw) + 'px');
         sizer.style.height = 'auto';
       }
       if (pinching) {
@@ -1924,6 +2594,7 @@
       if (!p) return;
       pushHist();
       fn(p);
+      p._estH = 0;
       renderDoc(activeIdx);
     };
 
@@ -2315,8 +2986,9 @@
       const p = (async () => {
         const outBytes = await doSaveBytes();
         viewerState.raw = outBytes;
+        viewerState._lastEditSaved = true;
         renamed = false;
-        initialSig = JSON.stringify(model.blocks);
+        savedRev = editRev;
         dirty = false;
         if (window.RECOVERY_MGR && recId) window.RECOVERY_MGR.clearSession(recId);
         const outName = asCopy ? viewerState.name.replace(/\.docx?$/i, '') + '-copy.docx' : viewerState.name;
@@ -2806,10 +3478,35 @@
       if (pEl) {
         const bi = +pEl.dataset.bi, b = model.blocks[bi];
         if (b && b.kind === 'para') {
+          const prevLen = (b.runs || []).reduce((s, r) => s + (r.text || '').length, 0);
           if (!b._undid) { pushHist(); b._undid = 1; setTimeout(() => { b._undid = 0; }, 800); }
-          else { dirty = true; if (window.RECOVERY_MGR && recId) window.RECOVERY_MGR.markDirty(recId); }
-          const rawTxt = pEl.textContent.replace(/^•\s+|^\d+\.\s+/, '');
-          b.runs = [{ ...(b.runs[0] || {}), text: rawTxt }];
+          else { editRev++; dirty = true; if (window.RECOVERY_MGR && recId) window.RECOVERY_MGR.markDirty(recId); }
+          b._estH = 0;
+          const runSpans = pEl.querySelectorAll('span.ow-run[data-ri]');
+          if (runSpans.length && b.runs.length > 1) {
+            const nextRuns = [];
+            for (const chNode of pEl.childNodes) {
+              if (chNode.nodeType === 1 && chNode.classList && chNode.classList.contains('ow-run-pfx')) continue;
+              if (chNode.nodeType === 1 && chNode.dataset && chNode.dataset.ri != null) {
+                const ri = +chNode.dataset.ri;
+                const base = b.runs[ri] || b.runs[0] || {};
+                const txt = chNode.textContent || '';
+                nextRuns.push({ ...base, text: txt });
+              } else {
+                const txt = (chNode.textContent || '').replace(/^•\s+|^\d+\.\s+/, '');
+                if (txt) {
+                  if (nextRuns.length) nextRuns[nextRuns.length - 1].text += txt;
+                  else nextRuns.push({ ...(b.runs[0] || {}), text: txt });
+                }
+              }
+            }
+            b.runs = nextRuns.length ? nextRuns : [{ ...(b.runs[0] || {}), text: '' }];
+          } else {
+            const rawTxt = pEl.textContent.replace(/^•\s+|^\d+\.\s+/, '');
+            b.runs = [{ ...(b.runs[0] || {}), text: rawTxt }];
+          }
+          const nextLen = (b.runs || []).reduce((s, r) => s + (r.text || '').length, 0);
+          if (_cachedCharTotal !== null) _cachedCharTotal = Math.max(0, _cachedCharTotal + (nextLen - prevLen));
         }
         ensureCaretNow();
       }
@@ -2817,11 +3514,13 @@
       if (tbTxt) {
         const bi = +tbTxt.dataset.tbi, b = model.blocks[bi];
         if (b && b.kind === 'textbox') {
+          const prevLen = b.userEdited ? (b.text || '').length : 0;
           if (!b._undid) { pushHist(); b._undid = 1; setTimeout(() => { b._undid = 0; }, 800); }
-          else { dirty = true; if (window.RECOVERY_MGR && recId) window.RECOVERY_MGR.markDirty(recId); }
+          else { editRev++; dirty = true; if (window.RECOVERY_MGR && recId) window.RECOVERY_MGR.markDirty(recId); }
           b.text = tbTxt.textContent;
           b.isPlaceholder = false;
           b.userEdited = true;
+          if (_cachedCharTotal !== null) _cachedCharTotal = Math.max(0, _cachedCharTotal + ((b.text || '').length - prevLen));
         }
         ensureCaretNow();
       }
@@ -2830,11 +3529,14 @@
         const tb = model.blocks[+tcTxt.dataset.ti];
         const ri = +tcTxt.dataset.ri, ci = +tcTxt.dataset.ci;
         if (tb && tb.rows[ri]) {
-          if (!tb._undid) { pushHist(); tb._undid = 1; setTimeout(() => { tb._undid = 0; }, 800); }
-          else { dirty = true; if (window.RECOVERY_MGR && recId) window.RECOVERY_MGR.markDirty(recId); }
           const cur = tb.rows[ri][ci];
+          const prevLen = tblCellText(cur).length;
+          if (!tb._undid) { pushHist(); tb._undid = 1; setTimeout(() => { tb._undid = 0; }, 800); }
+          else { editRev++; dirty = true; if (window.RECOVERY_MGR && recId) window.RECOVERY_MGR.markDirty(recId); }
+          tb._rHeights = null;
           if (cur && typeof cur === 'object') cur.text = tcTxt.textContent;
           else tb.rows[ri][ci] = mkTblCell({ text: tcTxt.textContent });
+          if (_cachedCharTotal !== null) _cachedCharTotal = Math.max(0, _cachedCharTotal + ((tcTxt.textContent || '').length - prevLen));
         }
         ensureCaretNow();
       }
@@ -3051,6 +3753,24 @@
       });
     };
 
+    const refreshSelectedImgPages = (oldRef, newRef) => {
+      const targetIndices = new Set();
+      const collectPgForRef = (ref) => {
+        if (!ref) return;
+        const bIdx = ref.kind === 'block' ? ref.bi : ref.ti;
+        for (let pi = 0; pi < lastPages.length; pi++) {
+          if ((lastPages[pi].items || []).some((it) => it.idx === bIdx)) targetIndices.add(pi);
+        }
+      };
+      collectPgForRef(oldRef);
+      collectPgForRef(newRef);
+      for (const pi of targetIndices) {
+        const pgEl = stack.children[pi];
+        if (pgEl && pgEl._hydrated) hydrateWordPage(pgEl, pi);
+      }
+      syncPill();
+    };
+
     stack.addEventListener('click', (e) => {
       const tbBox = e.target.closest('.ow-textbox');
       if (!tbBox && selectedTbIdx >= 0) {
@@ -3064,14 +3784,22 @@
       const im = e.target.closest('.ow-img-box');
       if (im) {
         e.stopPropagation();
+        const prevRef = selectedImgRef;
         if (im.dataset.ii != null) selectedImgRef = { kind: 'block', bi: +im.dataset.ii };
         else if (im.dataset.ti != null) selectedImgRef = { kind: 'cell', ti: +im.dataset.ti, ri: +im.dataset.ri, ci: +im.dataset.ci, imi: +im.dataset.imi };
-        renderDoc();
+        refreshSelectedImgPages(prevRef, selectedImgRef);
         return;
       }
       if (selectedImgRef && !e.target.closest('[data-hdl]')) {
+        const prevRef = selectedImgRef;
         selectedImgRef = null;
-        renderDoc();
+        refreshSelectedImgPages(prevRef, null);
+      }
+    });
+    vp.addEventListener('click', (e) => {
+      if (!e.target.closest('.ow-tbl, .ow-tblbar') && tblSel) {
+        tblSel = null;
+        paintTblSelOnly();
       }
     });
 
@@ -3108,10 +3836,21 @@
       });
     };
 
+    const revokeEditorUrls = () => {
+      const rev = (u) => { if (u && typeof u === 'string' && u.startsWith('blob:')) { try { URL.revokeObjectURL(u); } catch {} } };
+      for (const m of Object.values(model.mediaMap || {})) rev(m && m.dataUrl);
+      for (const m of Object.values(model.hfMediaMap || {})) rev(m && m.dataUrl);
+      for (const m of (model.mineGallery || [])) rev(m && m.dataUrl);
+      for (const b of (model.blocks || [])) if (b && b.kind === 'image') rev(b.dataUrl);
+    };
+
     const cleanupListeners = () => {
       document.removeEventListener('selectionchange', onCaretAct);
+      if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0; }
+      clearTimeout(scrollIdleTm);
       if (scrubber) scrubber.destroy();
       if (pz) pz.destroy();
+      revokeEditorUrls();
     };
 
     shell.root.addEventListener('click', async (e) => {
@@ -3145,8 +3884,22 @@
           await exitWordToViewer();
           return;
         }
-        if (oe === 'undo' && hist.canUndo()) { hist.redo.push(cloneBlocks()); model.blocks = hist.undo.pop(); syncDirtyState(); renderDoc(); return; }
-        if (oe === 'redo' && hist.canRedo()) { hist.undo.push(cloneBlocks()); model.blocks = hist.redo.pop(); syncDirtyState(); renderDoc(); return; }
+        if (oe === 'undo' && hist.canUndo()) {
+          hist.redo.push(cloneHistorySnap());
+          const snap = hist.undo.pop();
+          model.blocks = Array.isArray(snap) ? snap : snap.blocks;
+          editRev = Array.isArray(snap) ? (editRev + 1) : snap.rev;
+          _cachedCharTotal = null;
+          syncDirtyState(); renderDoc(); return;
+        }
+        if (oe === 'redo' && hist.canRedo()) {
+          hist.undo.push(cloneHistorySnap());
+          const snap = hist.redo.pop();
+          model.blocks = Array.isArray(snap) ? snap : snap.blocks;
+          editRev = Array.isArray(snap) ? (editRev + 1) : snap.rev;
+          _cachedCharTotal = null;
+          syncDirtyState(); renderDoc(); return;
+        }
         if (oe === 'fit') { pgPill.onclick(); return; }
         if (oe === 'share') { const b = await doSaveBytes(); window.shareBlob && window.shareBlob(viewerState.name, new Blob([b], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })); return; }
         if (oe === 'save') {
@@ -3223,7 +3976,11 @@
       });
     }
 
+    if (opts && opts.initialPage > 0) curPageIdx = opts.initialPage;
     renderDoc();
+    if (opts && opts.initialPage > 0 && pageCount > 1) {
+      jumpToPage(Math.min(pageCount - 1, opts.initialPage));
+    }
     // Automated H2 parity verification: confirm paginated/model image count matches source document picture count
     let paginatedImgCount = 0;
     const seenCellImg = new Set();

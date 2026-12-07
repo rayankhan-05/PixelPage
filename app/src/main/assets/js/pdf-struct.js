@@ -68,18 +68,23 @@
     const hint = (rawName + ' ' + cssFam).toLowerCase();
 
     let fontFamily = 'Arial';
-    if (/courier|mono|consol|fixed|typewriter|cmtt|inconsolata|menlo|monaco|cousine|dejavu.*mono/i.test(hint) || (fObj && fObj.monospace)) {
+    const explicitlySans = /sans|arial|helvetica|arimo|dejavu.*sans|liberation.*sans|nimbus.*sans|gotham|avenir|proxima|montserrat|poppins|inter\b|roboto|lato\b|open.*sans|source.*sans|work.*sans|dm.*sans|jakarta|nunito|quicksand|ubuntu|verdana|tahoma|futura|gill|frutiger|myriad|segoe|calibri|carlito|candara|corbel|trebuchet|fira|sf\s*pro|product\s*sans/i.test(rawName);
+    if (/courier|mono|consol|fixed|typewriter|cmtt|inconsolata|menlo|monaco|cousine|dejavu.*mono|jetbrains|fira\s*code/i.test(hint) || (fObj && fObj.monospace)) {
       fontFamily = 'Courier New';
-    } else if (/cambria|caladea|constantia/i.test(hint)) {
+    } else if (/cambria|caladea|constantia|rockwell|arvo|roboto.*slab/i.test(hint)) {
       fontFamily = 'Cambria';
-    } else if (/georgia|gelasio|palatino|garamond|book\s*antiqua|minion|century|baskerville/i.test(hint)) {
+    } else if (/georgia|gelasio|palatino|garamond|book\s*antiqua|minion|century|baskerville|merriweather|lora|playfair|pt\s*serif/i.test(hint)) {
       fontFamily = 'Georgia';
-    } else if (/times|tinos|nimbusrom|liberation\s*serif|\bcmr\d|\bcmbx|\bcmti|\bcmsl/i.test(hint) || (/serif/i.test(hint) && !/sans/i.test(hint)) || (fObj && fObj.serif && !/sans/i.test(hint))) {
-      fontFamily = 'Times New Roman';
-    } else if (/calibri|carlito|segoe|candara|corbel|trebuchet/i.test(hint)) {
-      fontFamily = 'Calibri';
-    } else if (/noto/i.test(hint)) {
+    } else if (/noto/i.test(hint) && (!/serif/i.test(rawName) || /sans/i.test(rawName))) {
       fontFamily = 'Noto Sans';
+    } else if (/calibri|carlito|segoe|candara|corbel|trebuchet/i.test(rawName)) {
+      fontFamily = 'Calibri';
+    } else if (/open\s*sans|lato|inter|roboto|poppins|montserrat|source\s*sans|fira\s*sans|helvetica|arial|arimo/i.test(rawName)) {
+      fontFamily = 'Arial';
+    } else if (!explicitlySans && (/times|tinos|nimbusrom|liberation\s*serif|dejavu\s*serif|\bcmr\d|\bcmbx|\bcmti|\bcmsl/i.test(hint) || (/serif/i.test(rawName) && !/sans/i.test(rawName)) || (fObj && fObj.serif && !/sans/i.test(hint)))) {
+      fontFamily = 'Times New Roman';
+    } else if (/serif/i.test(cssFam) && !explicitlySans && !rawName && fObj && fObj.serif) {
+      fontFamily = 'Times New Roman';
     } else {
       fontFamily = 'Arial';
     }
@@ -212,6 +217,7 @@
       diagLines: [],
       fillRects: [],
       images: [],
+      ocrImageBoxes: [],
       shadingCount: 0,
       formCount: 0,
       alphaCount: 0,
@@ -324,9 +330,14 @@
     const parseColorArgs = (a, prev) => {
       if (!a || !a.length) return prev;
       if (typeof a[0] === 'string') return normColorArg(a[0]) || prev;
+      if (typeof a[1] === 'string') return normColorArg(a[1]) || prev;
+      const raw0 = a[0];
+      const isByteArr = (typeof Uint8ClampedArray !== 'undefined' && raw0 instanceof Uint8ClampedArray) ||
+        (typeof Uint8Array !== 'undefined' && raw0 instanceof Uint8Array);
       const nums = flatNums(a);
       if (nums.length >= 3 && typeof nums[0] === 'number') {
-        const scale = (nums[0] <= 1 && nums[1] <= 1 && nums[2] <= 1 && (nums[0] !== 0 || nums[1] !== 0 || nums[2] !== 0)) ? 255 : 1;
+        const hasFrac = (nums[0] > 0 && nums[0] < 1) || (nums[1] > 0 && nums[1] < 1) || (nums[2] > 0 && nums[2] < 1);
+        const scale = (!isByteArr && hasFrac) ? 255 : 1;
         return rgbToHex(nums[0] * scale, nums[1] * scale, nums[2] * scale);
       }
       return prev;
@@ -514,8 +525,14 @@
       } else if (fn === OPS.shadingFill) {
         out.shadingCount++;
       } else if (fn === OPS.paintFormXObjectBegin) {
+        stack.push(cloneGs(gs));
+        const fm = flatNums(args[0]);
+        if (fm.length >= 6) gs.ctm = mulMat(gs.ctm, fm.slice(0, 6));
         out.formCount++;
+      } else if (fn === OPS.paintFormXObjectEnd) {
+        if (stack.length) gs = stack.pop();
       } else if (fn === OPS.setFont) {
+        gs.fontKey = typeof args[0] === 'string' ? args[0] : gs.fontKey;
         gs.fontSize = args[1] || gs.fontSize;
       } else if (fn === OPS.showText || fn === OPS.showSpacedText) {
         const full = mulMat(gs.ctm, gs.tm);
@@ -571,6 +588,9 @@
         const flipH = hx < ox - 1e-3;
         const flipV = vy < oy - 1e-3;
         const w = maxX - minX, h = maxY - minY;
+        if (w >= 28 && h >= 14) {
+          out.ocrImageBoxes.push({ x: minX, y: minY, w, h, top: pageH - maxY, bottom: pageH - minY });
+        }
         if (w >= 8 && h >= 8 && !(w > pageW * 0.94 && h > pageH * 0.94)) {
           const ctmSnap = { x: minX, y: minY, w, h, top: pageH - maxY, bottom: pageH - minY, flipH, flipV };
           const imgCache = opts && opts.imgCache;
@@ -615,6 +635,9 @@
         const minX = Math.min(x0, x1), maxX = Math.max(x0, x1);
         const minY = Math.min(y0, y1), maxY = Math.max(y0, y1);
         const w = maxX - minX, h = maxY - minY;
+        if (w >= 28 && h >= 14) {
+          out.ocrImageBoxes.push({ x: minX, y: minY, w, h, top: pageH - maxY, bottom: pageH - minY });
+        }
         if (w >= 8 && h >= 8 && !(w > pageW * 0.94 && h > pageH * 0.94)) {
           pendingImgPromises.push((async () => {
             const ext = await extractImageFromPdfObj(imgData, opts);
@@ -628,8 +651,8 @@
   }
 
   /**
-   * Robust foreground color & OCR weight sampling from perimeter-median background estimation
-   * so text over dark green, striped, gradient, or patterned backgrounds never samples glyph strokes as bg.
+   * Robust foreground color & OCR font-family estimation from dominant interior background clustering
+   * so text near white borders, colored cards, stripes, or dark banners never mis-samples border halos as #ffffff.
    */
   function sampleCanvasTextColor(ctx, pageH, x, y, w, sz, scale) {
     try {
@@ -639,54 +662,148 @@
       const pw = Math.max(2, Math.min(CW - px, Math.ceil(w * scale)));
       const ph = Math.max(2, Math.min(CH - py, Math.ceil(sz * 1.05 * scale)));
       if (pw <= 0 || ph <= 0) return '#000000';
-      const padX = Math.min(px, 3), padY = Math.min(py, 3);
+      const padX = Math.min(px, 2), padY = Math.min(py, 2);
       const sx0 = px - padX, sy0 = py - padY;
       const sw0 = Math.min(CW - sx0, pw + padX * 2), sh0 = Math.min(CH - sy0, ph + padY * 2);
       const d = ctx.getImageData(sx0, sy0, sw0, sh0).data;
 
-      // Perimeter-median background color from outer 1px collar
-      const rs = [], gs = [], bs = [];
-      const addP = (xx, yy) => {
-        const o = (yy * sw0 + xx) * 4;
-        rs.push(d[o]); gs.push(d[o + 1]); bs.push(d[o + 2]);
-      };
-      for (let xx = 0; xx < sw0; xx++) { addP(xx, 0); addP(xx, sh0 - 1); }
-      for (let yy = 1; yy < sh0 - 1; yy++) { addP(0, yy); addP(sw0 - 1, yy); }
-      rs.sort((a, b) => a - b); gs.sort((a, b) => a - b); bs.sort((a, b) => a - b);
-      const mid = rs.length >> 1;
-      const bg = rs.length ? [rs[mid], gs[mid], bs[mid]] : [d[0], d[1], d[2]];
-
-      // Find top-contrasting foreground core cluster inside interior box
-      const cands = [];
-      let maxDist = 0;
       const ix0 = padX, ix1 = Math.min(sw0, padX + pw);
       const iy0 = padY, iy1 = Math.min(sh0, padY + ph);
-      for (let yy = iy0; yy < iy1; yy++) {
-        for (let xx = ix0; xx < ix1; xx++) {
+
+      // 1. Collect interior low-edge-energy background pixels (excludes bold glyph strokes & sharp outer banner borders)
+      const bgBuckets = new Map();
+      const addBg = (r, g, b, weight = 1) => {
+        const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+        let bk = bgBuckets.get(key);
+        if (!bk) { bk = { cnt: 0, sr: 0, sg: 0, sb: 0 }; bgBuckets.set(key, bk); }
+        bk.cnt += weight; bk.sr += r * weight; bk.sg += g * weight; bk.sb += b * weight;
+      };
+      // Include perimeter collar (left/right mid-height + top/bottom 1px), weighted modestly
+      for (let xx = 0; xx < sw0; xx++) {
+        let o = xx * 4; addBg(d[o], d[o + 1], d[o + 2], 1);
+        o = ((sh0 - 1) * sw0 + xx) * 4; addBg(d[o], d[o + 1], d[o + 2], 1);
+      }
+      for (let yy = Math.floor(sh0 * 0.2); yy < Math.ceil(sh0 * 0.8); yy++) {
+        let o = (yy * sw0) * 4; addBg(d[o], d[o + 1], d[o + 2], 2);
+        o = (yy * sw0 + sw0 - 1) * 4; addBg(d[o], d[o + 1], d[o + 2], 2);
+      }
+      // Identify quiet inter-word/inter-letter columns inside [ix0..ix1] where color stays nearly constant vertically
+      for (let xx = ix0; xx < ix1; xx += Math.max(1, Math.floor((ix1 - ix0) / 80))) {
+        let minL = 255, maxL = 0;
+        for (let yy = iy0; yy < iy1; yy++) {
           const o = (yy * sw0 + xx) * 4;
-          const dist = (d[o] - bg[0]) ** 2 + (d[o + 1] - bg[1]) ** 2 + (d[o + 2] - bg[2]) ** 2;
-          if (dist > 600) {
-            cands.push({ r: d[o], g: d[o + 1], b: d[o + 2], dist });
-            if (dist > maxDist) maxDist = dist;
+          const l = (d[o] * 299 + d[o + 1] * 587 + d[o + 2] * 114) * 0.001;
+          if (l < minL) minL = l;
+          if (l > maxL) maxL = l;
+        }
+        if (maxL - minL < 22) {
+          for (let yy = iy0; yy < iy1; yy++) {
+            const o = (yy * sw0 + xx) * 4;
+            addBg(d[o], d[o + 1], d[o + 2], 2);
           }
         }
       }
-      if (maxDist < 400 || !cands.length) {
+      let bestBg = null;
+      for (const bk of bgBuckets.values()) {
+        if (!bestBg || bk.cnt > bestBg.cnt) bestBg = bk;
+      }
+      const bg = bestBg ? [bestBg.sr / bestBg.cnt, bestBg.sg / bestBg.cnt, bestBg.sb / bestBg.cnt] : [255, 255, 255];
+
+      // 2. Cluster foreground stroke pixels inside [ix0..ix1, iy0..iy1] separated from bg
+      const fgBuckets = new Map();
+      const fgPix = [];
+      for (let yy = iy0; yy < iy1; yy++) {
+        for (let xx = ix0; xx < ix1; xx++) {
+          const o = (yy * sw0 + xx) * 4;
+          const r = d[o], g = d[o + 1], b = d[o + 2];
+          const dist2 = (r - bg[0]) ** 2 + (g - bg[1]) ** 2 + (b - bg[2]) ** 2;
+          if (dist2 > 750) {
+            const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+            let bk = fgBuckets.get(key);
+            if (!bk) { bk = { cnt: 0, sr: 0, sg: 0, sb: 0, dist2Sum: 0 }; fgBuckets.set(key, bk); }
+            bk.cnt++; bk.sr += r; bk.sg += g; bk.sb += b; bk.dist2Sum += dist2;
+            fgPix.push({ r, g, b, dist2 });
+          }
+        }
+      }
+      if (!fgPix.length) {
         const bgLum = bg[0] * 0.299 + bg[1] * 0.587 + bg[2] * 0.114;
         return bgLum < 128 ? '#ffffff' : '#111111';
       }
-      const cut = maxDist * 0.62;
-      let sr = 0, sg = 0, sb = 0, wt = 0;
-      for (const c of cands) {
-        if (c.dist >= cut) {
-          sr += c.r; sg += c.g; sb += c.b; wt++;
-        }
+      let topFg = null, topScore = -1;
+      for (const bk of fgBuckets.values()) {
+        const avgD = Math.sqrt(bk.dist2Sum / bk.cnt);
+        // Prioritize genuine high-contrast text strokes over subtle multi-tone background stripes/gradients
+        const sc = avgD * avgD * Math.min(18, Math.sqrt(bk.cnt));
+        if (sc > topScore) { topScore = sc; topFg = bk; }
       }
-      if (!wt) return '#000000';
-      return rgbToHex(sr / wt, sg / wt, sb / wt);
+      if (!topFg) return '#000000';
+      const cR = topFg.sr / topFg.cnt, cG = topFg.sg / topFg.cnt, cB = topFg.sb / topFg.cnt;
+      const near = fgPix.filter((p) => (p.r - cR) ** 2 + (p.g - cG) ** 2 + (p.b - cB) ** 2 <= 4200);
+      if (!near.length) return rgbToHex(cR, cG, cB);
+      near.sort((a, b) => b.dist2 - a.dist2);
+      const take = Math.max(1, Math.ceil(near.length * 0.45));
+      let sr = 0, sg = 0, sb = 0;
+      for (let i = 0; i < take; i++) { sr += near[i].r; sg += near[i].g; sb += near[i].b; }
+      return rgbToHex(sr / take, sg / take, sb / take);
     } catch {
       return '#000000';
     }
+  }
+
+  function detectOcrFontFamily(ctx, x0, yTop, w, h, scale, fgHex, textStr) {
+    try {
+      const px = Math.max(0, Math.floor(x0 * scale));
+      const py = Math.max(0, Math.floor(yTop * scale));
+      const pw = Math.max(8, Math.min(ctx.canvas.width - px, Math.ceil(Math.min(w, 240) * scale)));
+      const ph = Math.max(8, Math.min(ctx.canvas.height - py, Math.ceil(h * scale)));
+      if (pw < 12 || ph < 8) return 'Arial';
+      const d = ctx.getImageData(px, py, pw, ph).data;
+      const hm = String(fgHex || '#111111').match(/^#?([0-9a-f]{6})$/i);
+      const hv = hm ? parseInt(hm[1], 16) : 0x111111;
+      const fr = (hv >> 16) & 255, fg = (hv >> 8) & 255, fb = hv & 255;
+
+      // Measure horizontal foreground span lengths across separated glyphs to detect fixed-pitch monospace
+      const colInk = new Uint16Array(pw);
+      for (let yy = 0; yy < ph; yy++) {
+        for (let xx = 0; xx < pw; xx++) {
+          const o = (yy * pw + xx) * 4;
+          if ((d[o] - fr) ** 2 + (d[o + 1] - fg) ** 2 + (d[o + 2] - fb) ** 2 < 6400) colInk[xx]++;
+        }
+      }
+      const glyphWidths = [];
+      let inG = false, gStart = 0;
+      for (let xx = 0; xx < pw; xx++) {
+        if (colInk[xx] > 0 && !inG) { inG = true; gStart = xx; }
+        else if (colInk[xx] === 0 && inG) { inG = false; if (xx - gStart >= 2) glyphWidths.push(xx - gStart); }
+      }
+      if (glyphWidths.length >= 6 && (textStr || '').length >= 6) {
+        const mean = glyphWidths.reduce((s, v) => s + v, 0) / glyphWidths.length;
+        const std = Math.sqrt(glyphWidths.reduce((s, v) => s + (v - mean) ** 2, 0) / glyphWidths.length);
+        if (mean >= 4 && std / mean < 0.22 && /[il1]/.test(textStr)) return 'Courier New';
+      }
+      // Check crisp horizontal baseline foot flares (serifs) in bottom 2 rows above baseline
+      let serifHits = 0, stemHits = 0;
+      const footY = Math.max(1, Math.min(ph - 2, Math.round(ph * 0.78)));
+      for (let xx = 1; xx < pw - 1; xx++) {
+        const isInk = (yy) => {
+          const o = (yy * pw + xx) * 4;
+          return (d[o] - fr) ** 2 + (d[o + 1] - fg) ** 2 + (d[o + 2] - fb) ** 2 < 6400;
+        };
+        if (isInk(Math.round(ph * 0.5)) && isInk(footY)) {
+          stemHits++;
+          const oL = (footY * pw + (xx - 1)) * 4, oR = (footY * pw + (xx + 1)) * 4;
+          const oML = (Math.round(ph * 0.5) * pw + (xx - 1)) * 4;
+          if (((d[oL] - fr) ** 2 + (d[oL + 1] - fg) ** 2 + (d[oL + 2] - fb) ** 2 < 6400 ||
+            (d[oR] - fr) ** 2 + (d[oR + 1] - fg) ** 2 + (d[oR + 2] - fb) ** 2 < 6400) &&
+            (d[oML] - fr) ** 2 + (d[oML + 1] - fg) ** 2 + (d[oML + 2] - fb) ** 2 > 8000) {
+            serifHits++;
+          }
+        }
+      }
+      if (stemHits >= 12 && serifHits / stemHits > 0.34) return 'Times New Roman';
+      return 'Arial';
+    } catch { return 'Arial'; }
   }
 
   function estimateOcrGlyphWeight(ctx, pageH, x0, yBot, w, sz, scale, fgHex) {
@@ -778,7 +895,8 @@
     color = color || '#000000';
     const alpha = (best && typeof best.alpha === 'number') ? best.alpha : 1;
     const fauxBold = !!(best && best.renderMode === 2);
-    const hiddenOcr = !!(best && best.renderMode === 3);
+    const bestHasStr = !!(best && (!strHead || (best.text || '').includes(strHead)));
+    const hiddenOcr = !!(best && best.renderMode === 3 && bestHasStr);
     const letterSpacing = (best && Math.abs(best.charSpace) > 0.05) ? +best.charSpace.toFixed(2) : 0;
 
     // Check underline and strikethrough matching this span x-range & y-baseline
@@ -1433,7 +1551,7 @@
    */
   const DOC_CACHE_DB = 'pp_doc_cache';
   const DOC_CACHE_VER = 2;
-  const DOC_CACHE_SCHEMA_REV = 5;
+  const DOC_CACHE_SCHEMA_REV = 7;
   const DOC_CACHE_MAX_DOCS = 16;
   const OCR_POOL_LIMIT = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 4) >= 6 ? 3 : 2));
   let _idbPromise = null;
@@ -2177,7 +2295,17 @@
       isOcrPreserved: true,
       isPlaceholder: !(lines && lines.length),
       overlays,
-      images: []
+      images: [],
+      diagnostics: {
+        page: pageNum,
+        totalNativeItems: 0,
+        nativeOverlays: 0,
+        hiddenOcrPromoted: 0,
+        rotatedOverlays: 0,
+        ocrCandidates: 1,
+        ocrRecognized: overlays.length,
+        ocrSkippedLowConf: 0
+      }
     };
   }
 
@@ -2193,14 +2321,30 @@
     };
   }
 
+  function invertAffine(m) {
+    const det = m[0] * m[3] - m[1] * m[2];
+    if (!det || Math.abs(det) < 1e-9) return null;
+    const inv = 1 / det;
+    return [
+      m[3] * inv, -m[1] * inv,
+      -m[2] * inv, m[0] * inv,
+      (m[2] * m[5] - m[3] * m[4]) * inv,
+      (m[1] * m[4] - m[0] * m[5]) * inv
+    ];
+  }
+
   /**
-   * Produces a valid PDF copy with text rendering modes switched to invisible (3 Tr / 7 Tr),
-   * keeping all original vector graphics, paths, charts, shadings, gradients, transparency,
-   * Form XObjects, and embedded images completely intact as the visual source of truth.
+   * Produces a valid PDF copy with text rendering suppressed either globally (preview background)
+   * or selectively ONLY for dirty/edited text regions (export), preserving all untouched original
+   * embedded fonts, colors, gradients, paths, Form XObjects, and layout verbatim.
    */
-  function hideTextInStreamBytes(bytes, stripText) {
+  function hideTextInStreamBytes(bytes, stripText, dirtyBoxes, initCtm, doTracker) {
     let str = '';
     for (let i = 0; i < bytes.length; i++) str += String.fromCharCode(bytes[i]);
+    const selective = Array.isArray(dirtyBoxes);
+    if (selective && dirtyBoxes.length === 0 && !doTracker) {
+      return bytes;
+    }
     let res = '';
     let i = 0;
     const n = str.length;
@@ -2209,6 +2353,40 @@
     let inInlineDict = false;
     let inTextObj = false;
     let textMode = 0;
+    let ctm = initCtm ? initCtm.slice() : [1, 0, 0, 1, 0, 0];
+    const ctmStack = [];
+    let tm = [1, 0, 0, 1, 0, 0];
+    let tlm = [1, 0, 0, 1, 0, 0];
+    let textLeading = 0;
+    let fontSz = 11;
+    let curFill = null;
+    let opStack = [];
+    let lastShownInLine = false;
+
+    const pushOp = (v) => {
+      opStack.push(v);
+      if (opStack.length > 24) opStack.shift();
+    };
+    const popNums = (cnt) => {
+      if (opStack.length < cnt) { opStack.length = 0; return null; }
+      const sliced = opStack.slice(opStack.length - cnt).map(Number);
+      opStack.length = 0;
+      return sliced.every((x) => !Number.isNaN(x)) ? sliced : null;
+    };
+
+    const hitsDirtyBox = (px, py, effSz) => {
+      if (!dirtyBoxes || !dirtyBoxes.length) return false;
+      const padH = Math.max(8, effSz * 0.85);
+      const padV = Math.max(7, effSz * 0.75);
+      for (const b of dirtyBoxes) {
+        if (px >= b.x0 - padH && px <= b.x1 + padH && py >= b.y0 - padV && py <= b.y1 + padV) {
+          if (curFill && b.origColor && b.matchFillOnly && curFill !== b.origColor) continue;
+          return true;
+        }
+      }
+      return false;
+    };
+
     const blankLastStrOrArr = () => {
       let k = res.length - 1;
       while (k >= 0 && isWs(res[k])) k--;
@@ -2249,6 +2427,47 @@
       }
     };
 
+    const extractLastStrTokenStart = () => {
+      let k = res.length - 1;
+      while (k >= 0 && isWs(res[k])) k--;
+      if (k < 0) return -1;
+      if (res[k] === ')') {
+        let j = k - 1;
+        while (j >= 0) {
+          if (res[j] === '(') {
+            let bs = 0;
+            for (let b = j - 1; b >= 0 && res[b] === '\\'; b--) bs++;
+            if ((bs & 1) === 0) return j;
+          }
+          j--;
+        }
+      } else if (res[k] === '>') {
+        let j = k - 1;
+        while (j >= 0 && res[j] !== '<') j--;
+        return j >= 0 ? j : -1;
+      } else if (res[k] === ']') {
+        let j = k - 1, depth = 1;
+        while (j >= 0 && depth > 0) {
+          if (res[j] === ')') {
+            j--;
+            while (j >= 0) {
+              if (res[j] === '(') {
+                let bs = 0;
+                for (let b = j - 1; b >= 0 && res[b] === '\\'; b--) bs++;
+                if ((bs & 1) === 0) break;
+              }
+              j--;
+            }
+          } else if (res[j] === ']') depth++;
+          else if (res[j] === '[') depth--;
+          if (depth === 0) break;
+          j--;
+        }
+        return (depth === 0 && j >= 0) ? j : -1;
+      }
+      return -1;
+    };
+
     while (i < n) {
       const ch = str[i];
       if (ch === '(') {
@@ -2260,6 +2479,7 @@
           j++;
         }
         res += str.slice(i, j);
+        opStack.length = 0;
         i = j;
         continue;
       }
@@ -2267,6 +2487,7 @@
         let j = str.indexOf('>', i);
         if (j < 0) j = n - 1;
         res += str.slice(i, j + 1);
+        opStack.length = 0;
         i = j + 1;
         continue;
       }
@@ -2280,7 +2501,9 @@
       if (ch === '/') {
         let j = i + 1;
         while (j < n && !isDelim(str[j])) j++;
-        res += str.slice(i, j);
+        const nameTok = str.slice(i, j);
+        pushOp(nameTok);
+        res += nameTok;
         i = j;
         continue;
       }
@@ -2290,13 +2513,13 @@
         const tok = str.slice(i, j);
         if (tok === 'BI') {
           inInlineDict = true;
+          opStack.length = 0;
           res += tok;
           i = j;
           continue;
         }
         if (inInlineDict && tok === 'ID') {
           inInlineDict = false;
-          // Consume ID and the single separating whitespace byte, then copy binary data verbatim until <ws>EI<delim>
           let pos = j + (j < n && isWs(str[j]) ? 1 : 0);
           res += str.slice(i, pos);
           let endPos = n;
@@ -2310,31 +2533,121 @@
           i = endPos;
           continue;
         }
-        if (tok === 'BT') {
+
+        // Numeric literal operand
+        if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(tok)) {
+          pushOp(tok);
+          res += tok;
+          i = j;
+          continue;
+        }
+
+        if (tok === 'q') {
+          ctmStack.push({ ctm: ctm.slice(), fill: curFill, tm: tm.slice(), tlm: tlm.slice(), textMode, fontSz });
+          opStack.length = 0;
+        } else if (tok === 'Q') {
+          if (ctmStack.length) {
+            const prev = ctmStack.pop();
+            ctm = prev.ctm; curFill = prev.fill; fontSz = prev.fontSz;
+          }
+          opStack.length = 0;
+        } else if (tok === 'cm') {
+          const m = popNums(6);
+          if (m) ctm = mulMat(ctm, m);
+        } else if (tok === 'Do') {
+          const xName = opStack.length ? String(opStack[opStack.length - 1]) : '';
+          opStack.length = 0;
+          if (doTracker && xName.startsWith('/')) {
+            doTracker.push({ name: xName.slice(1), ctm: ctm.slice() });
+          }
+        } else if (tok === 'BT') {
           inTextObj = true;
-          textMode = 3;
-          res += 'BT 3 Tr';
-          i = j;
-          continue;
-        }
-        if (tok === 'ET') {
-          inTextObj = false;
-          textMode = 0;
-          res += '0 Tr ET';
-          i = j;
-          continue;
-        }
-        if (tok === 'Tr') {
-          const m = /([0-7])(\s*)$/.exec(res);
-          if (m) {
-            textMode = (+m[1]) >= 4 ? 7 : 3;
-            res = res.slice(0, res.length - m[0].length) + String(textMode) + m[2] + 'Tr';
+          tm = [1, 0, 0, 1, 0, 0];
+          tlm = [1, 0, 0, 1, 0, 0];
+          lastShownInLine = false;
+          opStack.length = 0;
+          if (!selective) {
+            textMode = 3;
+            res += 'BT 3 Tr';
             i = j;
             continue;
           }
-        }
-        if (stripText && inTextObj && textMode < 4 && (tok === 'Tj' || tok === 'TJ' || tok === "'" || tok === '"')) {
-          blankLastStrOrArr();
+        } else if (tok === 'ET') {
+          inTextObj = false;
+          lastShownInLine = false;
+          opStack.length = 0;
+          if (!selective) {
+            textMode = 0;
+            res += '0 Tr ET';
+            i = j;
+            continue;
+          } else {
+            textMode = 0;
+          }
+        } else if (tok === 'Tm') {
+          const m = popNums(6);
+          if (m) { tm = m; tlm = m.slice(); lastShownInLine = false; }
+        } else if (tok === 'Td') {
+          const d = popNums(2);
+          if (d) { tlm = mulMat(tlm, [1, 0, 0, 1, d[0], d[1]]); tm = tlm.slice(); lastShownInLine = false; }
+        } else if (tok === 'TD') {
+          const d = popNums(2);
+          if (d) { textLeading = -d[1]; tlm = mulMat(tlm, [1, 0, 0, 1, d[0], d[1]]); tm = tlm.slice(); lastShownInLine = false; }
+        } else if (tok === 'T*') {
+          tlm = mulMat(tlm, [1, 0, 0, 1, 0, -textLeading]);
+          tm = tlm.slice();
+          lastShownInLine = false;
+          opStack.length = 0;
+        } else if (tok === 'TL') {
+          const l = popNums(1);
+          if (l) textLeading = l[0];
+        } else if (tok === 'Tf') {
+          const nSz = opStack.length >= 1 ? Number(opStack[opStack.length - 1]) : NaN;
+          if (!Number.isNaN(nSz) && nSz > 0) fontSz = nSz;
+          opStack.length = 0;
+        } else if (tok === 'Tr') {
+          if (!selective) {
+            const m = /([0-7])(\s*)$/.exec(res);
+            if (m) {
+              textMode = (+m[1]) >= 4 ? 7 : 3;
+              res = res.slice(0, res.length - m[0].length) + String(textMode) + m[2] + 'Tr';
+              opStack.length = 0;
+              i = j;
+              continue;
+            }
+          } else {
+            const trV = popNums(1);
+            if (trV) textMode = trV[0];
+          }
+        } else if (inTextObj && textMode < 4 && (tok === 'Tj' || tok === 'TJ' || tok === "'" || tok === '"')) {
+          if (tok === "'" || tok === '"') {
+            tlm = mulMat(tlm, [1, 0, 0, 1, 0, -textLeading]);
+            tm = tlm.slice();
+            lastShownInLine = false;
+          }
+          if (!selective) {
+            if (stripText) blankLastStrOrArr();
+          } else {
+            const full = mulMat(ctm, tm);
+            const effSz = Math.max(4, Math.hypot(full[0], full[1]) * (fontSz || 1) || fontSz || 11);
+            if (hitsDirtyBox(full[4], full[5], effSz)) {
+              const sIdx = extractLastStrTokenStart();
+              if (sIdx >= 0 && lastShownInLine) {
+                // Keep glyph advance intact for sibling unedited inline runs on the same line while hiding pixels
+                res = res.slice(0, sIdx) + ' 3 Tr ' + res.slice(sIdx) + tok + ' ' + textMode + ' Tr ';
+                opStack.length = 0;
+                lastShownInLine = true;
+                i = j;
+                continue;
+              } else {
+                blankLastStrOrArr();
+              }
+            }
+            lastShownInLine = true;
+          }
+          opStack.length = 0;
+        } else {
+          opStack.length = 0;
         }
         res += tok;
         i = j;
@@ -2348,19 +2661,27 @@
     return outU8;
   }
 
+  /**
+   * Builds a graphics-only (or selectively dirty-text-stripped) PDF copy from sourceBytes.
+   * When opts.dirtyBoxesByPage is supplied, ONLY text operators matching edited overlay rects
+   * are suppressed, keeping all untouched native text streams and embedded fonts verbatim.
+   */
   async function buildGraphicsOnlyPdfBytes(srcBytes, pageFilterSet, opts) {
     if (!window.PDFLib) return srcBytes;
     const stripText = !!(opts && opts.stripText);
+    const dirtyMap = (opts && opts.dirtyBoxesByPage) || null;
     const u8 = srcBytes instanceof Uint8Array ? srcBytes : new Uint8Array(srcBytes);
     const pdf = await PDFLib.PDFDocument.load(u8, { ignoreEncryption: true });
     const seen = new Set();
 
-    const procStreamObj = (obj) => {
-      if (!obj || !obj.dict || seen.has(obj)) return;
+    const procStreamObj = (obj, pageBoxes, initCtm, doTracker) => {
+      if (!obj || !obj.dict) return;
+      if (!pageBoxes && seen.has(obj)) return;
       seen.add(obj);
       try {
         const rawBytes = PDFLib.decodePDFRawStream(obj).decode();
-        const upd = hideTextInStreamBytes(rawBytes, stripText);
+        const upd = hideTextInStreamBytes(rawBytes, stripText, pageBoxes, initCtm, doTracker);
+        if (upd === rawBytes) return;
         const cleanDict = obj.dict.clone(pdf.context);
         cleanDict.delete(PDFLib.PDFName.of('Length'));
         cleanDict.delete(PDFLib.PDFName.of('Filter'));
@@ -2371,18 +2692,35 @@
       } catch { }
     };
 
-    const visitResources = (res) => {
+    const visitResources = (res, pageBoxes, doInvokes) => {
       if (!res || !(res instanceof PDFLib.PDFDict)) return;
       const xo = res.lookupMaybe(PDFLib.PDFName.of('XObject'), PDFLib.PDFDict);
       if (xo) {
-        for (const [, v] of xo.entries()) {
+        for (const [kName, v] of xo.entries()) {
+          const xKey = kName.decodeText ? kName.decodeText() : String(kName).replace(/^\//, '');
           const obj = pdf.context.lookup(v);
           if (obj && obj.dict && obj.dict.get(PDFLib.PDFName.of('Subtype')) === PDFLib.PDFName.of('Form')) {
             const wasSeen = seen.has(obj);
-            procStreamObj(obj);
+            let formCtm = null;
+            if (pageBoxes && doInvokes && doInvokes.length) {
+              const hit = doInvokes.find((d) => d.name === xKey);
+              if (hit) {
+                const fMatArr = obj.dict.lookupMaybe(PDFLib.PDFName.of('Matrix'), PDFLib.PDFArray);
+                const fMat = fMatArr ? fMatArr.asArray().map((x) => Number(x && x.asNumber ? x.asNumber() : x) || 0) : [1, 0, 0, 1, 0, 0];
+                const eff = fMat.length >= 6 ? mulMat(hit.ctm, fMat.slice(0, 6)) : hit.ctm;
+                formCtm = eff;
+              }
+            }
+            const subDos = [];
+            // For Form XObjects with un-tracked transforms in selective mode, strip whole form only if page had edits & form wasn't mapped
+            if (pageBoxes && !formCtm) {
+              // Skip modifying uninvoked/ambiguous Form XObjects so untouched graphics remain verbatim
+            } else {
+              procStreamObj(obj, pageBoxes || null, formCtm, subDos);
+            }
             if (!wasSeen) {
               const subRes = obj.dict.lookupMaybe(PDFLib.PDFName.of('Resources'), PDFLib.PDFDict);
-              if (subRes) visitResources(subRes);
+              if (subRes) visitResources(subRes, pageBoxes, subDos);
             }
           }
         }
@@ -2392,15 +2730,38 @@
     const pages = pdf.getPages();
     let tSlice = typeof performance !== 'undefined' ? performance.now() : 0;
     for (let pi = 0; pi < pages.length; pi++) {
-      if (pageFilterSet && !pageFilterSet.has(pi + 1)) continue;
+      const pageNum = pi + 1;
+      if (pageFilterSet && !pageFilterSet.has(pageNum)) continue;
       const pg = pages[pi];
+      let pageBoxes = dirtyMap ? (dirtyMap.get(pageNum) || []) : null;
+      if (pageBoxes && pg.getRotation && pg.getRotation().angle) {
+        const ang = ((pg.getRotation().angle || 0) % 360 + 360) % 360;
+        const mb = pg.getMediaBox();
+        const mw = mb.width || 595, mh = mb.height || 842;
+        const mapUprightToRaw = (ux, uy) => {
+          if (ang === 90) return [mh - uy + mb.x, ux + mb.y];
+          if (ang === 180) return [mw - ux + mb.x, mh - uy + mb.y];
+          if (ang === 270) return [uy + mb.x, mw - ux + mb.y];
+          return [ux, uy];
+        };
+        pageBoxes = pageBoxes.map((b) => {
+          const p1 = mapUprightToRaw(b.x0, b.y0);
+          const p2 = mapUprightToRaw(b.x1, b.y1);
+          return {
+            ...b,
+            x0: Math.min(p1[0], p2[0]), y0: Math.min(p1[1], p2[1]),
+            x1: Math.max(p1[0], p2[0]), y1: Math.max(p1[1], p2[1])
+          };
+        });
+      }
       const cRef = pg.node.get(PDFLib.PDFName.of('Contents'));
       const refs = cRef instanceof PDFLib.PDFArray ? cRef.asArray() : (cRef ? [cRef] : []);
+      const doInvokes = [];
       for (const r of refs) {
         const obj = pdf.context.lookup(r);
-        if (obj) procStreamObj(obj);
+        if (obj) procStreamObj(obj, pageBoxes, null, doInvokes);
       }
-      visitResources(pg.node.Resources());
+      visitResources(pg.node.Resources(), pageBoxes, doInvokes);
       if (typeof performance !== 'undefined' && performance.now() - tSlice > 8) {
         await new Promise((r) => setTimeout(r, 0));
         tSlice = performance.now();
@@ -2417,39 +2778,44 @@
   function extractPreservedPageModel(page, pageNum, pw, ph, tc, rawItems, ops, fallbackCtx, rastScale) {
     const styles = tc.styles || {};
     const entries = [];
+    const hiddenEntries = [];
     const seenEntries = new Set();
+    let rotatedOverlays = 0;
     for (const it of rawItems) {
       const sig = matchItemToEvents(it, ops, fallbackCtx, ph, rastScale);
-      if (sig.hiddenOcr) continue;
       const tx = it.transform[4];
       const ty = it.transform[5];
-      const ek = `${Math.round(tx * 2)}:${Math.round(ty * 2)}:${(it.str || '').trim()}`;
+      const ek = `${Math.round(tx * 4)}:${Math.round(ty * 4)}:${(it.str || '').trim()}:${sig.hiddenOcr ? 'h' : 'v'}`;
       if (seenEntries.has(ek)) continue;
       seenEntries.add(ek);
       const angleRad = Math.atan2(it.transform[1], it.transform[0]);
-      const angleDeg = Math.abs(angleRad) < 0.02 ? 0 : +( (-angleRad * 180 / Math.PI).toFixed(1) );
+      const angleDeg = Math.abs(angleRad) < 0.02 ? 0 : +((-angleRad * 180 / Math.PI).toFixed(1));
+      if (Math.abs(angleDeg) > 0.5 && !sig.hiddenOcr) rotatedOverlays++;
       const meta = resolveFontMeta(page, styles, it.fontName, it.transform);
       const stObj = styles[it.fontName];
       const ascent = (stObj && typeof stObj.ascent === 'number' && stObj.ascent > 0.4)
         ? Math.min(1.05, stObj.ascent)
         : 0.88;
-      entries.push({
+      const estW = Math.max(it.width || 0, ((it.str || '').trim().length || 1) * meta.fontSize * 0.48);
+      const entry = {
         it,
         sig,
         meta,
         tx,
         ty,
         sz: meta.fontSize,
-        w: it.width || 0,
+        w: estW,
         angleDeg,
         ascent
-      });
+      };
+      if (sig.hiddenOcr) hiddenEntries.push(entry);
+      else entries.push(entry);
     }
 
-    // Group only tightly collinear adjacent horizontal spans belonging to one phrase/label
+    // Group collinear adjacent horizontal spans belonging to one phrase/label
     const overlays = [];
     let cur = null;
-    const flushOverlay = () => {
+    const flushOverlay = (markOcr = false) => {
       if (!cur || !cur.items.length) return;
       const first = cur.items[0];
       const last = cur.items[cur.items.length - 1];
@@ -2468,6 +2834,7 @@
           text: s,
           fontFamily: e.meta.fontFamily,
           origFontName: e.meta.origFontName,
+          fontKey: e.it.fontName || '',
           fontSize: e.meta.fontSize,
           fontWeight: e.meta.fontWeight || (e.meta.bold || e.sig.fauxBold ? 700 : 400),
           horizontalScale: e.meta.horizontalScale || 1,
@@ -2484,7 +2851,10 @@
       }
       const merged = mergeAdjacentRuns(runs).filter((r) => r.text && r.text.trim().length > 0);
       if (!merged.length) { cur = null; return; }
-      const totalSpanW = Math.max(first.w + 6, (last.tx + last.w) - first.tx + 6);
+      const origText = merged.map((r) => r.text).join('');
+      const totalSpanW = Math.abs(first.angleDeg) > 0.5
+        ? Math.max(first.w + 6, Math.hypot(last.tx - first.tx, last.ty - first.ty) + last.w + 6)
+        : Math.max(first.w + 6, (last.tx + last.w) - first.tx + 6);
       const yTop = first.angleDeg === 0
         ? +(ph - first.ty - first.sz * first.ascent).toFixed(2)
         : +(ph - first.ty).toFixed(2);
@@ -2493,6 +2863,7 @@
         kind: 'paragraph',
         isOverlay: true,
         sourcePage: pageNum,
+        origText,
         x: +first.tx.toFixed(2),
         yTop,
         origYTop: yTop,
@@ -2512,7 +2883,8 @@
         spaceAfter: 0,
         lineSpacing: 1.15,
         list: null,
-        isOcr: false,
+        isOcr: !!markOcr,
+        _dirty: false,
         runs: merged
       });
       cur = null;
@@ -2525,24 +2897,64 @@
       }
       const prev = cur.items[cur.items.length - 1];
       const gap = e.tx - (prev.tx + prev.w);
+      const maxSameGap = (prev.meta.fontFamily === e.meta.fontFamily && prev.meta.bold === e.meta.bold && Math.abs(e.sz - prev.sz) < 0.8)
+        ? prev.sz * 1.35
+        : prev.sz * 0.95;
       const sameHoriz =
         Math.abs(prev.angleDeg) < 1 &&
         Math.abs(e.angleDeg) < 1 &&
-        Math.abs(e.ty - prev.ty) <= prev.sz * 0.35 &&
+        Math.abs(e.ty - prev.ty) <= prev.sz * 0.38 &&
         Math.abs(e.sz - prev.sz) <= Math.max(1.2, prev.sz * 0.14) &&
         prev.sig.color === e.sig.color &&
         Math.abs((prev.sig.alpha ?? 1) - (e.sig.alpha ?? 1)) < 0.08 &&
-        gap >= -prev.sz * 0.25 &&
-        gap <= prev.sz * 0.95;
+        gap >= -prev.sz * 0.3 &&
+        gap <= maxSameGap;
       if (sameHoriz) {
         cur.items.push(e);
       } else {
-        flushOverlay();
-    assignOverlayColBounds(overlays, pw);
+        flushOverlay(false);
         cur = { items: [e] };
       }
     }
-    flushOverlay();
+    flushOverlay(false);
+
+    // Promote hidden (3 Tr) OCR items only where no visible native overlay covers them
+    let hiddenOcrPromoted = 0;
+    if (hiddenEntries.length) {
+      const visBoxes = overlays.map((ov) => ({
+        x0: ov.x || 0,
+        y0: ov.yTop || 0,
+        x1: (ov.x || 0) + (ov.origBoxWidth || ov.boxWidth || 20),
+        y1: (ov.yTop || 0) + (ov.origH || 14)
+      }));
+      const filteredHidden = hiddenEntries.filter((e) => {
+        const y0 = ph - e.ty - e.sz * e.ascent, y1 = y0 + e.sz * 1.15;
+        const x0 = e.tx, x1 = e.tx + e.w;
+        const area = Math.max(1, (x1 - x0) * (y1 - y0));
+        return !visBoxes.some((vb) => {
+          const ix = Math.max(0, Math.min(x1, vb.x1) - Math.max(x0, vb.x0));
+          const iy = Math.max(0, Math.min(y1, vb.y1) - Math.max(y0, vb.y0));
+          return (ix * iy) / area > 0.25;
+        });
+      });
+      cur = null;
+      for (const e of filteredHidden) {
+        if (!cur) { cur = { items: [e] }; continue; }
+        const prev = cur.items[cur.items.length - 1];
+        const gap = e.tx - (prev.tx + prev.w);
+        if (Math.abs(e.ty - prev.ty) <= prev.sz * 0.4 && Math.abs(e.sz - prev.sz) <= Math.max(1.5, prev.sz * 0.2) && gap >= -prev.sz * 0.3 && gap <= prev.sz * 1.35) {
+          cur.items.push(e);
+        } else {
+          const beforeN = overlays.length;
+          flushOverlay(true);
+          if (overlays.length > beforeN) hiddenOcrPromoted++;
+          cur = { items: [e] };
+        }
+      }
+      const beforeN = overlays.length;
+      flushOverlay(true);
+      if (overlays.length > beforeN) hiddenOcrPromoted++;
+    }
     assignOverlayColBounds(overlays, pw);
 
     const images = (ops && ops.images ? ops.images : []).map((im, idx) => ({
@@ -2579,8 +2991,439 @@
       pageWidth: pw,
       pageHeight: ph,
       overlays,
-      images
+      images,
+      diagnostics: {
+        page: pageNum,
+        totalNativeItems: rawItems.length,
+        nativeOverlays: overlays.length - hiddenOcrPromoted,
+        hiddenOcrPromoted,
+        rotatedOverlays,
+        ocrCandidates: 0,
+        ocrRecognized: 0,
+        ocrSkippedLowConf: 0
+      }
     };
+  }
+
+  function regionHasTextualStrokes(ctx, rx, ry, rw, rh) {
+    try {
+      const cw = ctx.canvas.width, ch = ctx.canvas.height;
+      const x0 = Math.max(0, Math.floor(rx)), y0 = Math.max(0, Math.floor(ry));
+      const w = Math.min(cw - x0, Math.ceil(rw)), h = Math.min(ch - y0, Math.ceil(rh));
+      if (w < 16 || h < 8) return false;
+      const data = ctx.getImageData(x0, y0, w, h).data;
+      let textRows = 0;
+      const stepY = Math.max(1, Math.floor(h / 72));
+      for (let y = 0; y < h; y += stepY) {
+        let edges = 0;
+        let prevL = 0;
+        for (let x = 0; x < w; x += 2) {
+          const idx = (y * w + x) * 4;
+          const l = (data[idx] * 299 + data[idx + 1] * 587 + data[idx + 2] * 114) * 0.001;
+          if (x > 0 && Math.abs(l - prevL) > 20) edges++;
+          prevL = l;
+        }
+        if (edges >= 4) textRows++;
+        if (textRows >= 2) return true;
+      }
+      return false;
+    } catch { return false; }
+  }
+
+  async function extractHybridOcrRegions(page, pageNum, pw, ph, ops, preservedBlock) {
+    if (!preservedBlock || !Array.isArray(preservedBlock.overlays)) return;
+    const existing = preservedBlock.overlays
+      .filter((ov) => {
+        const ang = Math.abs(ov.angle || 0);
+        const op = (ov.runs && ov.runs[0] && ov.runs[0].opacity != null) ? ov.runs[0].opacity : 1;
+        return ang <= 8 && op >= 0.4;
+      })
+      .map((ov) => ({
+        x0: ov.x || 0,
+        y0: ov.yTop || 0,
+        x1: (ov.x || 0) + Math.max(8, ov.origBoxWidth || ov.boxWidth || 20),
+        y1: (ov.yTop || 0) + Math.max(8, ov.origH || 14)
+      }));
+
+    const overlapsExisting = (bx0, by0, bx1, by1, thresh = 0.25) => {
+      const bw = Math.max(1, bx1 - bx0), bh = Math.max(1, by1 - by0);
+      for (const ex of existing) {
+        const ix = Math.max(0, Math.min(bx1, ex.x1) - Math.max(bx0, ex.x0));
+        const iy = Math.max(0, Math.min(by1, ex.y1) - Math.max(by0, ex.y0));
+        if (ix > 1.5 && iy > 1.5 && ((ix * iy) / (bw * bh) >= thresh || (ix * iy) / Math.max(1, (ex.x1 - ex.x0) * (ex.y1 - ex.y0)) >= 0.45)) return true;
+      }
+      return false;
+    };
+
+    // Subtract covered native horizontal intervals inside a rectangle [rx0..rx1, ry0..ry1]
+    const subtractExistingIntervals = (rx0, ry0, rx1, ry1) => {
+      const covered = [];
+      const rowH = Math.max(1, ry1 - ry0);
+      for (const ex of existing) {
+        const oy = Math.min(ry1, ex.y1) - Math.max(ry0, ex.y0);
+        const exH = Math.max(1, ex.y1 - ex.y0);
+        // Only carve out an X interval if the native overlay occupies the bulk of this band's height,
+        // never slicing full horizontal lines because a small label brushed the top/bottom border.
+        if (oy >= Math.min(rowH, exH) * 0.65) {
+          const cx0 = Math.max(rx0, ex.x0), cx1 = Math.min(rx1, ex.x1);
+          if (cx1 - cx0 > 4) covered.push([cx0, cx1]);
+        }
+      }
+      covered.sort((a, b) => a[0] - b[0]);
+      const merged = [];
+      for (const iv of covered) {
+        if (!merged.length || iv[0] > merged[merged.length - 1][1] + 6) merged.push([iv[0], iv[1]]);
+        else merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], iv[1]);
+      }
+      const uncovered = [];
+      let curX = rx0;
+      for (const [cx0, cx1] of merged) {
+        if (cx0 - curX >= 28) uncovered.push([curX, cx0]);
+        curX = Math.max(curX, cx1);
+      }
+      if (rx1 - curX >= 28) uncovered.push([curX, rx1]);
+      return uncovered;
+    };
+
+    const rawCands = [];
+    const addSlicedRegions = (rx0, ry0, rx1, ry1, sliceH, kind) => {
+      const slices = [];
+      for (let sy = ry0; sy < ry1 - 6; sy += sliceH) {
+        const sy1 = Math.min(ry1, sy + sliceH);
+        if (sy1 - sy < 10) continue;
+        for (const [ux0, ux1] of subtractExistingIntervals(rx0, sy, rx1, sy1)) {
+          slices.push({ x: ux0, y: sy, w: ux1 - ux0, h: sy1 - sy, kind });
+        }
+      }
+      // Merge vertically adjacent slices with matching X bounds into cohesive crops
+      for (const sl of slices) {
+        const prev = rawCands.find((c) => c.kind === kind && Math.abs(c.x - sl.x) < 20 && Math.abs((c.x + c.w) - (sl.x + sl.w)) < 20 && sl.y <= c.y + c.h + 8 && c.h + sl.h <= 280);
+        if (prev) {
+          const nx0 = Math.min(prev.x, sl.x), nx1 = Math.max(prev.x + prev.w, sl.x + sl.w);
+          prev.x = nx0; prev.w = nx1 - nx0; prev.h = Math.max(prev.y + prev.h, sl.y + sl.h) - prev.y;
+        } else {
+          rawCands.push(sl);
+        }
+      }
+    };
+
+    // 1. Check ALL raster image boxes (keep full horizontal extent intact so lines are never clipped by overlapsExisting)
+    const imgBoxes = (ops && (ops.ocrImageBoxes && ops.ocrImageBoxes.length ? ops.ocrImageBoxes : ops.images)) || [];
+    for (const im of imgBoxes) {
+      const iw = im.w || 0, ih = im.h || 0;
+      if (iw < 28 || ih < 14) continue;
+      const ix0 = Math.max(0, im.x || 0);
+      const iy0 = Math.max(0, im.top != null ? im.top : (ph - (im.y || 0) - ih));
+      const ix1 = Math.min(pw, ix0 + iw), iy1 = Math.min(ph, iy0 + ih);
+      const boxH = iy1 - iy0;
+      if (boxH <= 260) {
+        if (!overlapsExisting(ix0, iy0, ix1, iy1, 0.78)) {
+          rawCands.push({ x: ix0, y: iy0, w: ix1 - ix0, h: boxH, kind: 'image' });
+        }
+      } else {
+        for (let sy = iy0; sy < iy1 - 6; sy += 220) {
+          const sy1 = Math.min(iy1, sy + 240);
+          if (!overlapsExisting(ix0, sy, ix1, sy1, 0.78)) {
+            rawCands.push({ x: ix0, y: sy, w: ix1 - ix0, h: sy1 - sy, kind: 'image' });
+          }
+        }
+      }
+    }
+
+    // 2. Check colored banners / badges / boxes (catching white-on-blue or dark pills)
+    for (const fr of (ops && ops.fillRects ? ops.fillRects : [])) {
+      if (fr.color === '#ffffff' || fr.w < 36 || fr.h < 10) continue;
+      const fy0 = Math.max(0, ph - (fr.y + fr.h)), fy1 = Math.min(ph, ph - fr.y);
+      const fx0 = Math.max(0, fr.x), fx1 = Math.min(pw, fr.x + fr.w);
+      if (fx1 - fx0 < 36 || fy1 - fy0 < 10) continue;
+      if (!overlapsExisting(fx0, fy0, fx1, fy1, 0.2)) {
+        rawCands.push({ x: fx0, y: fy0, w: fx1 - fx0, h: fy1 - fy0, kind: 'banner' });
+      }
+    }
+
+    // 3. Scan uncovered page bands when artwork/curves/forms exist OR when native text leaves big uncovered gaps
+    const nativeCovArea = existing.reduce((s, e) => s + Math.max(0, e.x1 - e.x0) * Math.max(0, e.y1 - e.y0), 0);
+    const hasHeavyArtwork = (ops && ((ops.curveCount || 0) >= 8 || (ops.formCount || 0) >= 1)) || nativeCovArea < (pw * ph * 0.25);
+    if (hasHeavyArtwork) {
+      addSlicedRegions(6, 6, pw - 6, ph - 6, 56, 'band');
+    }
+
+    // Deduplicate overlapping candidates
+    const candRegions = [];
+    for (const r of rawCands) {
+      const dup = candRegions.some((c) => {
+        const ix = Math.max(0, Math.min(c.x + c.w, r.x + r.w) - Math.max(c.x, r.x));
+        const iy = Math.max(0, Math.min(c.y + c.h, r.y + r.h) - Math.max(c.y, r.y));
+        return (ix * iy) / Math.max(1, r.w * r.h) > 0.72;
+      });
+      if (!dup) candRegions.push(r);
+    }
+
+    if (preservedBlock.diagnostics) preservedBlock.diagnostics.ocrCandidates = candRegions.length;
+    if (!candRegions.length) return;
+
+    const scale = Math.min(2.6, Math.max(1.9, 1900 / Math.max(pw, ph)));
+    const vp = page.getViewport({ scale });
+    const pageCv = document.createElement('canvas');
+    pageCv.width = Math.ceil(vp.width);
+    pageCv.height = Math.ceil(vp.height);
+    const pCtx = pageCv.getContext('2d', { willReadFrequently: true });
+    pCtx.fillStyle = '#ffffff';
+    pCtx.fillRect(0, 0, pageCv.width, pageCv.height);
+    try {
+      await page.render({ canvasContext: pCtx, viewport: vp }).promise;
+      const ptPerPx = pw / pageCv.width;
+      const cropCv = document.createElement('canvas');
+      const cropCtx = cropCv.getContext('2d', { willReadFrequently: true });
+      const invCv = document.createElement('canvas');
+      const invCtx = invCv.getContext('2d', { willReadFrequently: true });
+
+      const buildInvertedContrastCanvas = (srcCtx, w, h) => {
+        const id = srcCtx.getImageData(0, 0, w, h);
+        const d = id.data;
+        let darkCnt = 0;
+        const tot = w * h;
+        for (let i = 0; i < d.length; i += 4) {
+          const lum = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) * 0.001;
+          if (lum < 130) darkCnt++;
+        }
+        if (darkCnt / Math.max(1, tot) < 0.24) return null;
+        invCv.width = w; invCv.height = h;
+        const out = invCtx.createImageData(w, h);
+        const od = out.data;
+        for (let i = 0; i < d.length; i += 4) {
+          const lum = Math.round((d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) * 0.001);
+          const v = Math.max(0, Math.min(255, 255 - lum));
+          od[i] = od[i + 1] = od[i + 2] = v;
+          od[i + 3] = 255;
+        }
+        invCtx.putImageData(out, 0, 0);
+        return invCv;
+      };
+
+      const acceptOcrLines = (rawLines, rx, ry, upFactor, minConf) => {
+        for (const l of rawLines) {
+          const txtClean = (l.text || '').trim();
+          const conf = l.confidence || 0;
+          if (!txtClean || (conf < minConf && !/[A-Za-z0-9]{2,}/.test(txtClean))) {
+            if (preservedBlock.diagnostics && txtClean) preservedBlock.diagnostics.ocrSkippedLowConf++;
+            continue;
+          }
+          const rawWords = (l.words || []).filter((w) => w.text && w.text.trim() && w.bbox);
+          // Compute true median height from alphanumeric words so stray tall border artifacts ("|") never inflate line size
+          const alphaHeights = rawWords
+            .filter((w) => /[A-Za-z0-9]/.test(w.text) && (w.bbox.y1 - w.bbox.y0) > 2)
+            .map((w) => w.bbox.y1 - w.bbox.y0)
+            .sort((a, b) => a - b);
+          const medWordPxH = alphaHeights.length ? alphaHeights[alphaHeights.length >> 1] : (l.bbox.y1 - l.bbox.y0);
+          const words = rawWords.filter((w) => {
+            const wtClean = w.text.trim();
+            const wh = w.bbox.y1 - w.bbox.y0;
+            const ww = w.bbox.x1 - w.bbox.x0;
+            if (/^[\|\[\]\{\}\\_~`]+$/.test(wtClean)) return false;
+            if (!/[A-Za-z0-9]/.test(wtClean) && (wh > medWordPxH * 1.9 || (w.confidence || 0) < 60)) return false;
+            if (wtClean.length === 1 && ww < 6 && wh > medWordPxH * 2.1) return false;
+            return true;
+          });
+          const hPt = Math.max(6.0, Math.min(54, (medWordPxH / upFactor) * ptPerPx * 0.92));
+          const segs = [];
+          if (words.length > 1) {
+            let curWds = [words[0]];
+            for (let wi = 1; wi < words.length; wi++) {
+              const prevW = words[wi - 1], nw = words[wi];
+              const gapPt = ((nw.bbox.x0 - prevW.bbox.x1) / upFactor) * ptPerPx;
+              if (gapPt > Math.max(12, hPt * 1.55)) {
+                segs.push(curWds); curWds = [nw];
+              } else curWds.push(nw);
+            }
+            segs.push(curWds);
+          } else {
+            segs.push(words.length ? words : [{ text: txtClean, bbox: l.bbox }]);
+          }
+          for (const ws of segs) {
+            const stxt = ws.map((w) => w.text.trim()).filter(Boolean).join(' ').replace(/\s+/g, ' ');
+            if (!stxt || (stxt.length < 2 && !/[A-Za-z0-9]/.test(stxt))) continue;
+            if (ws.length === 1 && stxt.length <= 3 && conf < 52 && !/\d/.test(stxt)) continue;
+            const sx0 = (rx + Math.min(...ws.map((w) => w.bbox.x0)) / upFactor) * ptPerPx;
+            const sx1 = (rx + Math.max(...ws.map((w) => w.bbox.x1)) / upFactor) * ptPerPx;
+            const syTopRaw = (ry + Math.min(...ws.map((w) => w.bbox.y0)) / upFactor) * ptPerPx;
+            const syBotRaw = (ry + Math.max(...ws.map((w) => w.bbox.y1)) / upFactor) * ptPerPx;
+            const fullLineH = (medWordPxH / upFactor) * ptPerPx;
+            const segH = Math.max(4, syBotRaw - syTopRaw);
+            const lacksAsc = !/[bdfhkltA-Z0-9gpqy]/.test(stxt);
+            const effH = (lacksAsc || segH < fullLineH * 0.72) ? Math.max(segH, fullLineH * 0.92) : Math.min(segH, fullLineH * 1.25);
+            const syTop = syTopRaw;
+            const syBot = Math.max(syBotRaw, syTop + effH);
+            if (overlapsExisting(sx0, syTop, sx1, syBot, 0.25)) continue;
+            const sz = +Math.max(6.0, Math.min(54, effH * 0.88)).toFixed(1);
+            const fg = sampleCanvasTextColor(pCtx, ph, sx0, ph - syBot, Math.max(4, sx1 - sx0), sz, scale);
+            const wt = estimateOcrGlyphWeight(pCtx, ph, sx0, syBot, Math.max(4, sx1 - sx0), sz, scale, fg);
+            const ocrFam = detectOcrFontFamily(pCtx, sx0, syTop, Math.max(4, sx1 - sx0), effH, scale, fg, stxt);
+            const w0 = ws[0] || {};
+            const isB = !!(w0.is_bold || wt >= 600);
+            const boxW = Math.max(14, +(sx1 - sx0).toFixed(1));
+            const hOv = Math.max(8, +(syBot - syTop).toFixed(2));
+            const baselineY = +(ph - syTop - sz * 0.85).toFixed(2);
+            const newOv = {
+              id: uid('ov'),
+              kind: 'paragraph',
+              isOverlay: true,
+              isOcr: true,
+              _dirty: false,
+              sourcePage: pageNum,
+              origText: stxt,
+              x: +sx0.toFixed(2),
+              yTop: +syTop.toFixed(2),
+              origYTop: +syTop.toFixed(2),
+              origH: hOv,
+              _dy: 0,
+              baselineY,
+              ascent: 0.85,
+              angle: 0,
+              boxWidth: boxW,
+              origBoxWidth: boxW,
+              headingLevel: 0,
+              align: 'left',
+              indentLeft: 0,
+              indentFirst: 0,
+              indentRight: 0,
+              spaceBefore: 0,
+              spaceAfter: 0,
+              lineSpacing: 1.15,
+              list: null,
+              runs: [{
+                text: stxt,
+                fontFamily: ocrFam,
+                origFontName: '',
+                fontSize: sz,
+                fontWeight: Math.max(wt, isB ? 700 : 400),
+                horizontalScale: 1,
+                color: fg || '#111111',
+                bold: isB,
+                italic: !!w0.is_italic,
+                underline: false,
+                strikethrough: false,
+                highlight: null,
+                letterSpacing: 0
+              }]
+            };
+            preservedBlock.overlays.push(newOv);
+            existing.push({ x0: sx0, y0: syTop, x1: sx1, y1: syBot });
+            if (preservedBlock.diagnostics) preservedBlock.diagnostics.ocrRecognized++;
+          }
+        }
+      };
+
+      for (const reg of candRegions) {
+        const pad = 3;
+        const rx = Math.max(0, Math.floor((reg.x - pad) * scale));
+        const ry = Math.max(0, Math.floor((reg.y - pad) * scale));
+        const rw = Math.min(pageCv.width - rx, Math.ceil((reg.w + pad * 2) * scale));
+        const rh = Math.min(pageCv.height - ry, Math.ceil((reg.h + pad * 2) * scale));
+        if (rw < 20 || rh < 10) continue;
+        if (!regionHasTextualStrokes(pCtx, rx, ry, rw, rh)) continue;
+
+        const upFactor = rh < 52 ? 2 : 1;
+        cropCv.width = rw * upFactor;
+        cropCv.height = rh * upFactor;
+        cropCtx.imageSmoothingEnabled = true;
+        cropCtx.drawImage(pageCv, rx, ry, rw, rh, 0, 0, cropCv.width, cropCv.height);
+
+        let rawLines = [];
+        try {
+          const res = await runOcrWithPool(cropCv, 1);
+          rawLines = (res && res.data && res.data.lines) || [];
+        } catch { }
+
+        // Inverted contrast pass for white-on-blue, white-on-red, or mixed-polarity banners
+        const invEl = buildInvertedContrastCanvas(cropCtx, cropCv.width, cropCv.height);
+        let invLines = [];
+        if (invEl) {
+          try {
+            const invRes = await runOcrWithPool(invEl, 1);
+            invLines = (invRes && invRes.data && invRes.data.lines) || [];
+          } catch { }
+        }
+
+        // On predominantly dark banners/cards, prefer high-contrast inverted OCR lines first so a noisy
+        // white-on-dark first pass cannot fragment a full clean line into separate partial overlays.
+        const rawScore = rawLines.reduce((s, l) => s + ((l.text || '').trim().length * Math.max(1, l.confidence || 0)), 0);
+        const invScore = invLines.reduce((s, l) => s + ((l.text || '').trim().length * Math.max(1, l.confidence || 0)), 0);
+        if (invLines.length && invScore >= rawScore) {
+          acceptOcrLines(invLines, rx, ry, upFactor, 28);
+          acceptOcrLines(rawLines, rx, ry, upFactor, 26);
+        } else {
+          acceptOcrLines(rawLines, rx, ry, upFactor, 26);
+          if (invLines.length) acceptOcrLines(invLines, rx, ry, upFactor, 28);
+        }
+      }
+      cropCv.width = cropCv.height = 1;
+      invCv.width = invCv.height = 1;
+
+      // Merge co-linear adjacent OCR fragments on the same baseline with a normal word gap
+      const ocrOvs = preservedBlock.overlays.filter((o) => o && o.isOcr && o.runs && o.runs.length);
+      if (ocrOvs.length > 1) {
+        ocrOvs.sort((a, b) => (a.yTop - b.yTop) || (a.x - b.x));
+        const removed = new Set();
+        const hexDistSq = (h1, h2) => {
+          const p = (h) => {
+            const c = String(h || '#000000').replace('#', '');
+            return c.length === 6 ? [parseInt(c.slice(0, 2), 16), parseInt(c.slice(2, 4), 16), parseInt(c.slice(4, 6), 16)] : [0, 0, 0];
+          };
+          const a = p(h1), b = p(h2);
+          return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+        };
+        for (let i = 0; i < ocrOvs.length; i++) {
+          const a = ocrOvs[i];
+          if (removed.has(a.id)) continue;
+          for (let j = i + 1; j < ocrOvs.length; j++) {
+            const b = ocrOvs[j];
+            if (removed.has(b.id)) continue;
+            const ayMid = a.yTop + (a.origH || 10) * 0.5;
+            const byMid = b.yTop + (b.origH || 10) * 0.5;
+            const minH = Math.min(a.origH || 10, b.origH || 10);
+            const maxH = Math.max(a.origH || 10, b.origH || 10);
+            if (Math.abs(ayMid - byMid) > Math.max(4.5, minH * 0.45)) continue;
+            if (maxH > minH * 1.55) continue;
+            const yOv = Math.min(a.yTop + a.origH, b.yTop + b.origH) - Math.max(a.yTop, b.yTop);
+            if (yOv < minH * 0.45) continue;
+            const left = a.x <= b.x ? a : b;
+            const right = left === a ? b : a;
+            const gap = right.x - (left.x + left.boxWidth);
+            const maxGap = Math.max(12, Math.max(left.runs[0].fontSize || 10, right.runs[0].fontSize || 10) * 1.35);
+            if (gap < -4 || gap > maxGap) continue;
+            if (hexDistSq(a.runs[0].color, b.runs[0].color) > 3600) continue;
+            const mergedTxt = (left.runs[0].text.trim() + ' ' + right.runs[0].text.trim()).replace(/\s+/g, ' ');
+            const nx0 = left.x;
+            const nx1 = Math.max(left.x + left.boxWidth, right.x + right.boxWidth);
+            const ny0 = Math.min(left.yTop, right.yTop);
+            const ny1 = Math.max(left.yTop + left.origH, right.yTop + right.origH);
+            const lSz = left.runs[0].fontSize || 10, rSz = right.runs[0].fontSize || 10;
+            const keepSz = Math.max(lSz, rSz);
+            a.x = +nx0.toFixed(2);
+            a.yTop = +ny0.toFixed(2);
+            a.origYTop = a.yTop;
+            a.origH = Math.max(8, +(ny1 - ny0).toFixed(2));
+            a.boxWidth = Math.max(14, +(nx1 - nx0).toFixed(1));
+            a.origBoxWidth = a.boxWidth;
+            a.origText = mergedTxt;
+            a.runs[0].text = mergedTxt;
+            a.runs[0].fontSize = +keepSz.toFixed(1);
+            a.runs[0].bold = !!(left.runs[0].bold || right.runs[0].bold);
+            a.runs[0].fontWeight = Math.max(left.runs[0].fontWeight || 400, right.runs[0].fontWeight || 400);
+            a.baselineY = +(ph - ny0 - keepSz * 0.85).toFixed(2);
+            removed.add(b.id);
+          }
+        }
+        if (removed.size) {
+          preservedBlock.overlays = preservedBlock.overlays.filter((o) => !removed.has(o.id));
+        }
+      }
+
+      assignOverlayColBounds(preservedBlock.overlays, pw);
+    } finally {
+      pageCv.width = pageCv.height = 1;
+    }
   }
 
   /**
@@ -2594,14 +3437,47 @@
     const pw = vp.width || docW, ph = vp.height || docH;
 
     const tc = await page.getTextContent();
-    const rawItems = (tc.items || []).filter((it) => it.str && it.str.trim());
+    let rawItems = (tc.items || []).filter((it) => it.str && it.str.trim());
+    const ops = await extractOpSignals(page, pw, ph);
 
-    // Fast scanned-page detection: skip operator list & raster image decoding when no native text exists
-    if (rawItems.length < 4) {
-      return { status: 'needs-ocr', p, pw, ph, page };
+    // Transform coordinates into upright viewport space when page has /Rotate (90/180/270)
+    const rotDeg = ((page.rotate || 0) % 360 + 360) % 360;
+    if (rotDeg !== 0 && typeof pdfjsLib !== 'undefined' && pdfjsLib.Util && pdfjsLib.Util.transform) {
+      const rotMat = vp.transform;
+      const toUprightPt = (px, py) => {
+        const [vx, vyTop] = applyPt(rotMat, px, py);
+        return [vx, ph - vyTop];
+      };
+      rawItems = rawItems.map((it) => {
+        const m = pdfjsLib.Util.transform(rotMat, it.transform);
+        return { ...it, transform: [m[0], -m[1], -m[2], -m[3], m[4], ph - m[5]] };
+      });
+      for (const ev of ops.textEvents) {
+        const [ux, uy] = toUprightPt(ev.x, ev.y);
+        ev.x = ux; ev.y = uy;
+      }
+      for (const fr of ops.fillRects) {
+        const [x0, y0] = toUprightPt(fr.x, fr.y);
+        const [x1, y1] = toUprightPt(fr.x + fr.w, fr.y + fr.h);
+        fr.x = Math.min(x0, x1); fr.y = Math.min(y0, y1);
+        fr.w = Math.abs(x1 - x0); fr.h = Math.abs(y1 - y0);
+      }
+      const rotBox = (b) => {
+        const [x0, y0] = toUprightPt(b.x, b.y);
+        const [x1, y1] = toUprightPt(b.x + b.w, b.y + b.h);
+        b.x = Math.min(x0, x1); b.y = Math.min(y0, y1);
+        b.w = Math.abs(x1 - x0); b.h = Math.abs(y1 - y0);
+        b.top = ph - (b.y + b.h); b.bottom = ph - b.y;
+      };
+      ops.images.forEach(rotBox);
+      if (ops.ocrImageBoxes) ops.ocrImageBoxes.forEach(rotBox);
     }
 
-    const ops = await extractOpSignals(page, pw, ph);
+    // Fast scanned-page detection only when BOTH native items and images absent — otherwise check raster OCR
+    const hasImageBoxes = (ops.ocrImageBoxes && ops.ocrImageBoxes.length > 0) || (ops.images && ops.images.length > 0);
+    if (rawItems.length < 4 && !hasImageBoxes) {
+      return { status: 'needs-ocr', p, pw, ph, page };
+    }
 
     // Ensure embedded font descriptors referenced on this page finish decoding before metadata lookup
     const fontKeys = Object.keys(tc.styles || {});
@@ -2610,7 +3486,7 @@
         .filter((k) => !page.commonObjs.has(k) || !page.commonObjs.get(k)?.name)
         .map((k) => new Promise((res) => { try { page.commonObjs.get(k, res); } catch { res(); } }));
       if (waitFonts.length) {
-        await Promise.race([Promise.all(waitFonts), new Promise((r) => setTimeout(r, 40))]);
+        await Promise.race([Promise.all(waitFonts), new Promise((r) => setTimeout(r, 240))]);
       }
     }
 
@@ -2639,7 +3515,7 @@
       if (Math.abs(it.transform[1]) > 0.08 && Math.abs(it.transform[0]) < 0.5) rotatedCount++;
     }
 
-    if (visibleCount < 3) {
+    if (visibleCount < 3 && !hasImageBoxes) {
       if (fallbackCtx) fallbackCtx.canvas.width = fallbackCtx.canvas.height = 1;
       return { status: 'needs-ocr', p, pw, ph, page };
     }
@@ -2668,6 +3544,9 @@
     if (preserveAllLayout || isGraphicalPage) {
       const preservedBlock = extractPreservedPageModel(page, p, pw, ph, tc, rawItems, ops, fallbackCtx, rastScale);
       if (fallbackCtx) fallbackCtx.canvas.width = fallbackCtx.canvas.height = 1;
+      try {
+        await extractHybridOcrRegions(page, p, pw, ph, ops, preservedBlock);
+      } catch { }
       return {
         status: 'ready',
         isGraphical: true,
@@ -3060,8 +3939,52 @@
       },
       headerText: (cached && cached.meta && cached.meta.headerText) || null,
       footerText: (cached && cached.meta && cached.meta.footerText) || null,
-      blocks: initialBlocks
+      blocks: initialBlocks,
+      diagnostics: null
     };
+    const computeDocDiagnostics = (dm) => {
+      const blocks = (dm && dm.blocks) || [];
+      let totalNativeItems = 0, nativeOverlays = 0, hiddenOcrPromoted = 0, rotatedOverlays = 0;
+      let ocrCandidates = 0, ocrRecognized = 0, ocrSkippedLowConf = 0;
+      const pages = [];
+      for (const b of blocks) {
+        if (!b || b.kind !== 'preserved-page') continue;
+        const d = b.diagnostics || {
+          page: b.sourcePage,
+          totalNativeItems: 0,
+          nativeOverlays: (b.overlays || []).filter((o) => !o.isOcr).length,
+          hiddenOcrPromoted: 0,
+          rotatedOverlays: (b.overlays || []).filter((o) => Math.abs(o.angle || 0) > 0.5).length,
+          ocrCandidates: b.isOcrPreserved ? 1 : 0,
+          ocrRecognized: (b.overlays || []).filter((o) => o.isOcr).length,
+          ocrSkippedLowConf: 0
+        };
+        totalNativeItems += d.totalNativeItems || 0;
+        nativeOverlays += d.nativeOverlays || 0;
+        hiddenOcrPromoted += d.hiddenOcrPromoted || 0;
+        rotatedOverlays += d.rotatedOverlays || 0;
+        ocrCandidates += d.ocrCandidates || 0;
+        ocrRecognized += d.ocrRecognized || 0;
+        ocrSkippedLowConf += d.ocrSkippedLowConf || 0;
+        pages.push(d);
+      }
+      const diag = {
+        pages,
+        totalNativeItems,
+        nativeOverlays,
+        hiddenOcrPromoted,
+        rotatedOverlays,
+        ocrCandidates,
+        ocrRecognized,
+        ocrSkippedLowConf,
+        totalDetectedRegions: nativeOverlays + hiddenOcrPromoted + ocrRecognized,
+        unsupportedRegions: ocrSkippedLowConf
+      };
+      if (dm) dm.diagnostics = diag;
+      if (typeof window !== 'undefined') window.__WP_LAST_DIAGNOSTICS = diag;
+      return diag;
+    };
+    computeDocDiagnostics(docModel);
     docModelRef = docModel;
     if (preservedPageSet.size > 0) {
       ensureGraphicsPdfDoc().catch(() => { });
@@ -3111,6 +4034,7 @@
       if (batchTimer) { clearTimeout(batchTimer); batchTimer = null; }
       if (!pendingBatch.length || cancelled) return;
       const patches = pendingBatch.splice(0, pendingBatch.length);
+      computeDocDiagnostics(docModel);
       if (callbacks.onBatchReady) {
         callbacks.onBatchReady(patches, emitStateCounts());
       }
@@ -3224,111 +4148,117 @@
             throw err;
           }
           if (cancelled) break;
-        extractDoneCount++;
+          extractDoneCount++;
 
-        if (res.status === 'ready') {
-          nativeCount++;
-          pageResults[p] = res.blocks;
-          if (res.isGraphical) {
-            preservedPageSet.add(p);
-            docModel.hasPreservedGraphics = true;
-            if (!graphicsPdfPromise) ensureGraphicsPdfDoc().catch(() => { });
+          if (res.status === 'ready') {
+            nativeCount++;
+            pageResults[p] = res.blocks;
+            if (res.isGraphical) {
+              preservedPageSet.add(p);
+              docModel.hasPreservedGraphics = true;
+              if (!graphicsPdfPromise) ensureGraphicsPdfDoc().catch(() => { });
+            } else {
+              bounds.minLeft = Math.min(bounds.minLeft, res.minX);
+              bounds.maxRight = Math.max(bounds.maxRight, res.maxX);
+              bounds.minTop = Math.min(bounds.minTop, res.minTop);
+              bounds.maxBot = Math.max(bounds.maxBot, res.maxBot);
+            }
+            pageMetaCands[p] = { headerCand: res.headerCand, footerCand: res.footerCand, isOcr: false, isGraphical: !!res.isGraphical };
+            scheduleCacheWrite({ ...res });
+            queueBatchPatch({
+              sourcePage: p,
+              blocks: res.blocks,
+              isOcr: false,
+              isGraphical: !!res.isGraphical,
+              bounds
+            });
           } else {
-            bounds.minLeft = Math.min(bounds.minLeft, res.minX);
-            bounds.maxRight = Math.max(bounds.maxRight, res.maxX);
-            bounds.minTop = Math.min(bounds.minTop, res.minTop);
-            bounds.maxBot = Math.max(bounds.maxBot, res.maxBot);
+            const pendBlock = preserveAllLayout
+              ? buildOcrPreservedBlock(p, res.pw, res.ph, [])
+              : makePendingBlock(p, 'scanned-pending', 'Recognizing text (OCR)…');
+            pageResults[p] = [pendBlock];
+            if (!ocrEnqueued.has(p)) {
+              ocrEnqueued.add(p);
+              ocrQueue.push({ p, pw: res.pw, ph: res.ph, page: res.page });
+              ensureOcrLoopsStarted();
+              notifyOcrAvailable();
+            }
+            queueBatchPatch({
+              sourcePage: p,
+              blocks: [pendBlock],
+              isOcr: true,
+              isPendingOcr: true
+            });
           }
-          pageMetaCands[p] = { headerCand: res.headerCand, footerCand: res.footerCand, isOcr: false, isGraphical: !!res.isGraphical };
-          scheduleCacheWrite({ ...res });
-          queueBatchPatch({
-            sourcePage: p,
-            blocks: res.blocks,
-            isOcr: false,
-            isGraphical: !!res.isGraphical,
-            bounds
-          });
-        } else {
-          const pendBlock = preserveAllLayout
-            ? buildOcrPreservedBlock(p, res.pw, res.ph, [])
-            : makePendingBlock(p, 'scanned-pending', 'Recognizing text (OCR)…');
-          pageResults[p] = [pendBlock];
-          if (!ocrEnqueued.has(p)) {
-            ocrEnqueued.add(p);
-            ocrQueue.push({ p, pw: res.pw, ph: res.ph, page: res.page });
-            ensureOcrLoopsStarted();
-            notifyOcrAvailable();
+
+          // Yield frequently so main thread never triggers >50ms long tasks on huge PDFs
+          if (performance.now() - sliceStart >= 8) {
+            await yieldFrameBudget();
+            sliceStart = performance.now();
           }
-          queueBatchPatch({
-            sourcePage: p,
-            blocks: [pendBlock],
-            isOcr: true,
-            isPendingOcr: true
-          });
         }
 
-        // Yield frequently so main thread never triggers >50ms long tasks on huge PDFs
-        if (performance.now() - sliceStart >= 8) {
-          await yieldFrameBudget();
-          sliceStart = performance.now();
+        notifyOcrAvailable();
+        if (ocrLoopsPromise) await ocrLoopsPromise;
+        flushBatch();
+
+        if (cancelled) return docModel;
+
+        // Multi-page header/footer detection once pages finish
+        let headerText = docModel.headerText;
+        let footerText = docModel.footerText;
+        if (!cached && numPages >= 2 && nativeCount >= 2) {
+          const topCands = [], botCands = [];
+          for (let p = 1; p <= numPages; p++) {
+            const c = pageMetaCands[p];
+            if (!c || c.isOcr || c.isGraphical) continue;
+            if (c.headerCand) topCands.push({ p, text: c.headerCand });
+            if (c.footerCand) botCands.push({ p, text: c.footerCand });
+          }
+          const minMatch = Math.max(2, Math.ceil(numPages * 0.5));
+          const normPgNum = (s, p) => s.replace(new RegExp('\\b' + p + '\\b', 'g'), '{page}').replace(/\b\d+\b(?=\s*$)/, '{page}');
+          if (topCands.length >= minMatch) {
+            const pats = topCands.map((c) => normPgNum(c.text, c.p));
+            if (pats.every((x) => x === pats[0]) && pats[0]) headerText = pats[0];
+          }
+          if (botCands.length >= minMatch) {
+            const pats = botCands.map((c) => normPgNum(c.text, c.p));
+            if (pats.every((x) => x === pats[0]) && pats[0]) footerText = pats[0];
+          }
         }
-      }
 
-      notifyOcrAvailable();
-      if (ocrLoopsPromise) await ocrLoopsPromise;
-      flushBatch();
-
-      if (cancelled) return docModel;
-
-      // Multi-page header/footer detection once pages finish
-      let headerText = docModel.headerText;
-      let footerText = docModel.footerText;
-      if (!cached && numPages >= 2 && nativeCount >= 2) {
-        const topCands = [], botCands = [];
-        for (let p = 1; p <= numPages; p++) {
-          const c = pageMetaCands[p];
-          if (!c || c.isOcr || c.isGraphical) continue;
-          if (c.headerCand) topCands.push({ p, text: c.headerCand });
-          if (c.footerCand) botCands.push({ p, text: c.footerCand });
+        const finalMargins = clampDocMargins(pageW, pageH, bounds);
+        const sourceKind = ocrCount === 0 ? 'text' : (nativeCount === 0 ? 'ocr' : 'mixed');
+        docModel.sourceKind = sourceKind;
+        docModel.ocrPages = ocrCount;
+        docModel.nativePages = nativeCount;
+        docModel.hasPreservedGraphics = preservedPageSet.size > 0;
+        docModel.pageSetup.margins = finalMargins;
+        docModel.headerText = headerText;
+        docModel.footerText = footerText;
+        const mergedPages = [];
+        for (let pi = 1; pi <= numPages; pi++) {
+          if (pageResults[pi] && pageResults[pi].length) mergedPages.push(...pageResults[pi]);
         }
-        const minMatch = Math.max(2, Math.ceil(numPages * 0.5));
-        const normPgNum = (s, p) => s.replace(new RegExp('\\b' + p + '\\b', 'g'), '{page}').replace(/\b\d+\b(?=\s*$)/, '{page}');
-        if (topCands.length >= minMatch) {
-          const pats = topCands.map((c) => normPgNum(c.text, c.p));
-          if (pats.every((x) => x === pats[0]) && pats[0]) headerText = pats[0];
-        }
-        if (botCands.length >= minMatch) {
-          const pats = botCands.map((c) => normPgNum(c.text, c.p));
-          if (pats.every((x) => x === pats[0]) && pats[0]) footerText = pats[0];
-        }
-      }
+        computeDocDiagnostics({ blocks: mergedPages });
+        if (mergedPages.length && typeof window !== 'undefined') docModel.diagnostics = window.__WP_LAST_DIAGNOSTICS;
 
-      const finalMargins = clampDocMargins(pageW, pageH, bounds);
-      const sourceKind = ocrCount === 0 ? 'text' : (nativeCount === 0 ? 'ocr' : 'mixed');
-      docModel.sourceKind = sourceKind;
-      docModel.ocrPages = ocrCount;
-      docModel.nativePages = nativeCount;
-      docModel.hasPreservedGraphics = preservedPageSet.size > 0;
-      docModel.pageSetup.margins = finalMargins;
-      docModel.headerText = headerText;
-      docModel.footerText = footerText;
+        await Promise.all([
+          writeCachedDocMeta({
+            fp,
+            numPages,
+            pageW,
+            pageH,
+            margins: finalMargins,
+            headerText,
+            footerText,
+            ...bounds
+          }),
+          flushCacheBuf()
+        ]);
 
-      await Promise.all([
-        writeCachedDocMeta({
-          fp,
-          numPages,
-          pageW,
-          pageH,
-          margins: finalMargins,
-          headerText,
-          footerText,
-          ...bounds
-        }),
-        flushCacheBuf()
-      ]);
-
-      if (callbacks.onAllDone) callbacks.onAllDone(docModel, emitStateCounts());
-      return docModel;
+        if (callbacks.onAllDone) callbacks.onAllDone(docModel, emitStateCounts());
+        return docModel;
       } catch (err) {
         if (cancelled || /Transport destroyed|RenderingCancelled|worker/i.test(String(err?.message || err))) return docModel;
         throw err;
@@ -3336,33 +4266,52 @@
     };
 
     const renderDocPageToCanvas = async (getDocFn, pageNum, canvas, desiredScale) => {
-      if (cancelled || !canvas) return;
+      if (cancelled || !canvas) return false;
+      const tok = (canvas._ppRenderTok = (canvas._ppRenderTok || 0) + 1);
       const prevTask = activePreviewTasks.get(canvas);
       if (prevTask) {
         try { prevTask.cancel(); } catch { }
         activePreviewTasks.delete(canvas);
+        try { await prevTask.promise; } catch { }
       }
+      if (cancelled || canvas._ppRenderTok !== tok) return false;
+      let tmpCv = null;
       try {
         const doc = await getDocFn();
-        if (cancelled || !doc) return;
+        if (cancelled || !doc || canvas._ppRenderTok !== tok) return false;
         const page = await doc.getPage(pageNum);
-        if (cancelled) return;
+        if (cancelled || canvas._ppRenderTok !== tok) return false;
         const vp = page.getViewport({ scale: desiredScale });
         const w = Math.max(1, Math.round(vp.width));
         const h = Math.max(1, Math.round(vp.height));
-        if (canvas.width !== w || canvas.height !== h) {
-          canvas.width = w;
-          canvas.height = h;
+        const useBuf = canvas.width > 16 && (Math.abs(canvas.width - w) > 2 || Math.abs(canvas.height - h) > 2);
+        const targetCv = useBuf ? (tmpCv = document.createElement('canvas')) : canvas;
+        if (targetCv.width !== w || targetCv.height !== h) {
+          targetCv.width = w;
+          targetCv.height = h;
         }
-        const ctx = canvas.getContext('2d');
+        const ctx = targetCv.getContext('2d');
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, w, h);
         const rt = page.render({ canvasContext: ctx, viewport: vp });
         activePreviewTasks.set(canvas, rt);
         await rt.promise;
         if (activePreviewTasks.get(canvas) === rt) activePreviewTasks.delete(canvas);
+        if (cancelled || canvas._ppRenderTok !== tok) return false;
+        if (useBuf && tmpCv) {
+          canvas.width = w;
+          canvas.height = h;
+          const dst = canvas.getContext('2d');
+          dst.setTransform(1, 0, 0, 1, 0, 0);
+          dst.drawImage(tmpCv, 0, 0);
+        }
         return true;
-      } catch { return false; }
+      } catch {
+        return false;
+      } finally {
+        if (tmpCv) { tmpCv.width = tmpCv.height = 0; tmpCv = null; }
+      }
     };
 
     const allDoneSync = extractQueue.length === 0 && ocrQueue.length === 0;
@@ -3448,7 +4397,7 @@
             const blocks = modelRef.blocks;
             for (let i = blocks.length - 1; i >= 0; i--) {
               const b = blocks[i];
-              if (b.sourcePage === pt.sourcePage && (b.kind === 'pending-page' || b.kind === 'scanned-pending')) {
+              if (b.sourcePage === pt.sourcePage && (b.kind === 'pending-page' || b.kind === 'scanned-pending' || b.isPlaceholder)) {
                 blocks.splice(i, 1, ...pt.blocks);
               }
             }

@@ -246,18 +246,25 @@
         ts: Date.now()
       };
     }
-    let officeExt = (/\.(docx?|pptx?|xlsx?|csv|html?|txt|md|rtf)$/i.exec(lower) || [])[1] || '';
+    let officeExt = (/\.(docx?|pptx?|xlsx?|ods|odt|odp|epub|cbz|xps|xml|json|csv|html?|txt|md|rtf)$/i.exec(lower) || [])[1] || '';
     if (!officeExt && mimeLow) {
       if (mimeLow.includes('wordprocessingml')) officeExt = 'docx';
       else if (mimeLow === 'application/msword' || mimeLow.includes('ms-word')) officeExt = 'doc';
       else if (mimeLow.includes('presentationml')) officeExt = 'pptx';
       else if (mimeLow.includes('powerpoint')) officeExt = 'ppt';
       else if (mimeLow.includes('spreadsheetml')) officeExt = 'xlsx';
+      else if (mimeLow.includes('opendocument.spreadsheet')) officeExt = 'ods';
+      else if (mimeLow.includes('opendocument.text')) officeExt = 'odt';
+      else if (mimeLow.includes('opendocument.presentation')) officeExt = 'odp';
+      else if (mimeLow.includes('epub+zip')) officeExt = 'epub';
+      else if (mimeLow.includes('xpsdocument') || mimeLow.includes('oxps')) officeExt = 'xps';
       else if (mimeLow.includes('ms-excel')) officeExt = 'xls';
       else if (mimeLow.includes('rtf')) officeExt = 'rtf';
       else if (mimeLow.includes('csv')) officeExt = 'csv';
       else if (mimeLow.includes('markdown')) officeExt = 'md';
       else if (mimeLow === 'text/html') officeExt = 'html';
+      else if (mimeLow.includes('json')) officeExt = 'json';
+      else if (mimeLow.includes('xml')) officeExt = 'xml';
       else if (mimeLow.startsWith('text/')) officeExt = 'txt';
     }
     if (!officeExt && bytes && bytes.byteLength >= 8) {
@@ -276,6 +283,11 @@
         if (scanAscii('ppt/presentation.xml')) officeExt = 'pptx';
         else if (scanAscii('word/document.xml')) officeExt = 'docx';
         else if (scanAscii('xl/workbook.xml')) officeExt = 'xlsx';
+        else if (scanAscii('application/epub+zip')) officeExt = 'epub';
+        else if (scanAscii('vnd.oasis.opendocument.spreadsheet')) officeExt = 'ods';
+        else if (scanAscii('vnd.oasis.opendocument.presentation')) officeExt = 'odp';
+        else if (scanAscii('vnd.oasis.opendocument.text')) officeExt = 'odt';
+        else if (scanAscii('FixedDocument')) officeExt = 'xps';
       } else if (u[0] === 0xD0 && u[1] === 0xCF && u[2] === 0x11 && u[3] === 0xE0) {
         let utf16 = '';
         for (let i = 0; i + 1 < Math.min(u.length, 65536); i += 2) {
@@ -291,7 +303,7 @@
       }
     }
     if (officeExt) {
-      const resolvedName = /\.(docx?|pptx?|xlsx?|csv|html?|txt|md|rtf)$/i.test(lower) ? name : `${name}.${officeExt}`;
+      const resolvedName = /\.(docx?|pptx?|xlsx?|ods|odt|odp|epub|cbz|xps|xml|json|csv|html?|txt|md|rtf)$/i.test(lower) ? name : `${name}.${officeExt}`;
       return {
         id: 'doc_' + Date.now(),
         name: resolvedName,

@@ -210,6 +210,7 @@
         filterRange: null,
         colFilters: {},
         charts: [],
+        images: [],
         protectedPw: '',
         condRules: [],
         maxR: 49,
@@ -356,25 +357,41 @@
             if (dRelDoc) for (const dr of deep(dRelDoc.documentElement, 'Relationship')) dRels[dr.getAttribute('Id')] = resolveRel(dPath, dr.getAttribute('Target'));
             if (!dDoc) continue;
             for (const anch of [...ch(dDoc.documentElement, 'twoCellAnchor'), ...ch(dDoc.documentElement, 'oneCellAnchor')]) {
-              const chRefEl = deep(anch, 'chart')[0];
-              const chRid = chRefEl && (chRefEl.getAttribute('r:id') || chRefEl.getAttribute('id'));
-              const cPath = chRid && dRels[chRid];
-              if (!cPath) continue;
-              const cDoc = xmlParse(await rd(cPath));
-              if (!cDoc) continue;
               const fm = c1(anch, 'from'), to = c1(anch, 'to'), ex = c1(anch, 'ext');
-              const fc = +(c1(fm, 'col')?.textContent || 0), fco = +(c1(fm, 'colOff')?.textContent || 0);
-              const fr = +(c1(fm, 'row')?.textContent || 0), fro = +(c1(fm, 'rowOff')?.textContent || 0);
-              let x = Math.round(fc * 84 + fco / 9525), y = Math.round(fr * 30 + fro / 9525), w = 300, h = 210;
+              const fc = fm ? +(c1(fm, 'col')?.textContent || 0) : 0, fco = fm ? +(c1(fm, 'colOff')?.textContent || 0) : 0;
+              const fr = fm ? +(c1(fm, 'row')?.textContent || 0) : 0, fro = fm ? +(c1(fm, 'rowOff')?.textContent || 0) : 0;
+              let x = Math.round(fc * 84 + fco / 9525), y = Math.round(fr * 30 + fro / 9525), w = 260, h = 180;
               if (to) {
                 const tc = +(c1(to, 'col')?.textContent || 0), tco = +(c1(to, 'colOff')?.textContent || 0);
                 const tr = +(c1(to, 'row')?.textContent || 0), tro = +(c1(to, 'rowOff')?.textContent || 0);
-                w = Math.max(160, Math.round((tc * 84 + tco / 9525) - x));
-                h = Math.max(120, Math.round((tr * 30 + tro / 9525) - y));
+                w = Math.max(40, Math.round((tc * 84 + tco / 9525) - x));
+                h = Math.max(30, Math.round((tr * 30 + tro / 9525) - y));
               } else if (ex) {
-                w = Math.max(160, Math.round((+(ex.getAttribute('cx') || 2857500)) / 9525));
-                h = Math.max(120, Math.round((+(ex.getAttribute('cy') || 2000250)) / 9525));
+                w = Math.max(40, Math.round((+(ex.getAttribute('cx') || 2857500)) / 9525));
+                h = Math.max(30, Math.round((+(ex.getAttribute('cy') || 2000250)) / 9525));
               }
+              const chRefEl = deep(anch, 'chart')[0];
+              const chRid = chRefEl && (chRefEl.getAttribute('r:id') || chRefEl.getAttribute('id'));
+              const cPath = chRid && dRels[chRid];
+              if (!cPath) {
+                const picEl = deep(anch, 'pic')[0];
+                const blipEl = picEl && deep(picEl, 'blip')[0];
+                const pRid = blipEl && (blipEl.getAttribute('r:embed') || blipEl.getAttribute('r:link'));
+                const iPath = pRid && dRels[pRid];
+                if (iPath && z.file(iPath)) {
+                  try {
+                    const u8 = await z.file(iPath).async('uint8array');
+                    const extImg = iPath.split('.').pop().toLowerCase();
+                    const mime = extImg === 'png' ? 'image/png' : extImg === 'webp' ? 'image/webp' : extImg === 'gif' ? 'image/gif' : 'image/jpeg';
+                    const blobUrl = URL.createObjectURL(new Blob([u8], { type: mime }));
+                    sheet.images.push({ id: 'im_' + Math.random().toString(36).slice(2, 9), x: Math.max(0, x), y: Math.max(0, y), w, h, src: blobUrl, bytes: u8, mime });
+                  } catch { }
+                }
+                continue;
+              }
+              const cDoc = xmlParse(await rd(cPath));
+              if (!cDoc) continue;
+              w = Math.max(160, w); h = Math.max(120, h);
               const plot = deep(cDoc.documentElement, 'plotArea')[0];
               let cType = 'column';
               if (plot && deep(plot, 'pieChart').length) cType = 'pie';
@@ -423,7 +440,7 @@
       sheets.push({
         name: 'Sheet1', path: 'xl/worksheets/sheet1.xml', hidden: false, tabColor: '',
         cells: new Map(), colWidths: {}, rowHeights: {}, hiddenCols: new Set(), hiddenRows: new Set(),
-        merges: [], freeze: { r: 0, c: 0 }, showGrid: true, showHeaders: true, filterRange: null, colFilters: {}, charts: [],
+        merges: [], freeze: { r: 0, c: 0 }, showGrid: true, showHeaders: true, filterRange: null, colFilters: {}, charts: [], images: [],
         protectedPw: '', condRules: [], maxR: 49, maxC: 15
       });
     }
@@ -1692,13 +1709,14 @@ ${preservedRels}</Relationships>`);
       tCtx.fillRect(rx, ry, contentW, contentH);
 
       const drawnMerges = new Set();
+      const mergedRectsToCover = [];
       const cellsToDraw = [];
       for (let r = rStart; r <= rEnd; r++) {
         const hBase = rowY[r + 1] - rowY[r];
         if (hBase <= 0) continue;
         for (let c = cStart; c <= cEnd; c++) {
           const k = `${r},${c}`;
-          let mr = r, mc = c, w, h;
+          let mr = r, mc = c, w, h, mSpan = null;
           if (mergedSkip.has(k)) {
             const m = mergeMeta.cellToMerge.get(k);
             if (!m || (m.r1 >= rStart && m.c1 >= cStart)) continue;
@@ -1708,11 +1726,12 @@ ${preservedRels}</Relationships>`);
             mr = m.r1; mc = m.c1;
             w = colX[m.c2 + 1] - colX[m.c1];
             h = rowY[m.r2 + 1] - rowY[m.r1];
+            mSpan = m;
           } else {
             const m = mergeOrigin.get(k);
             w = m ? (colX[m.c2 + 1] - colX[m.c1]) : (colX[c + 1] - colX[c]);
             h = m ? (rowY[m.r2 + 1] - rowY[m.r1]) : hBase;
-            if (m) drawnMerges.add(k);
+            if (m) { drawnMerges.add(k); mSpan = m; }
           }
           if (w <= 0 || h <= 0) continue;
           const x = colX[mc] - offX;
@@ -1724,6 +1743,9 @@ ${preservedRels}</Relationships>`);
           if (bg) {
             tCtx.fillStyle = bg;
             tCtx.fillRect(x, y, w, h);
+          }
+          if (mSpan && (mSpan.r2 > mSpan.r1 || mSpan.c2 > mSpan.c1)) {
+            mergedRectsToCover.push({ x, y, w, h, bg: bg || '#ffffff' });
           }
           if (cell || st.border || ck === curFindKey) {
             cellsToDraw.push({ mr, mc, ck, x, y, w, h, cell, st });
@@ -1746,6 +1768,16 @@ ${preservedRels}</Relationships>`);
           if (lx >= rx && lx <= xEnd) { tCtx.moveTo(lx, ry); tCtx.lineTo(lx, yEnd); }
         }
         tCtx.stroke();
+        // Paint merged cell interiors over gridlines while keeping outer cell boundary intact
+        for (let mi = 0; mi < mergedRectsToCover.length; mi++) {
+          const m = mergedRectsToCover[mi];
+          const mx0 = Math.max(rx, m.x + 0.5), my0 = Math.max(ry, m.y + 0.5);
+          const mx1 = Math.min(xEnd, m.x + m.w - 1), my1 = Math.min(yEnd, m.y + m.h - 1);
+          if (mx1 > mx0 && my1 > my0) {
+            tCtx.fillStyle = m.bg;
+            tCtx.fillRect(mx0, my0, mx1 - mx0, my1 - my0);
+          }
+        }
       }
 
       let lastFont = '', lastFill = '', lastAlign = '';
@@ -4641,6 +4673,9 @@ ${preservedRels}</Relationships>`);
       wb = docState._wbModel;
     } else if (ext === 'xlsx') {
       wb = await parseXlsxPackage(docState.raw);
+    } else if (ext === 'xls' && window.OFFICE_CFB && OFFICE_CFB.parseLegacyXlsWorkbook) {
+      const legacy = OFFICE_CFB.parseLegacyXlsWorkbook(docState.raw);
+      wb = workbookFromRows(legacy && legacy.Sheets ? legacy.Sheets : {});
     } else if (docState && docState.workbook && docState.workbook.Sheets) {
       wb = workbookFromRows(docState.workbook.Sheets);
     } else {
@@ -5017,6 +5052,34 @@ ${preservedRels}</Relationships>`);
               frag.appendChild(btn);
             }
           }
+        }
+      }
+      for (const chObj of (sh.charts || [])) {
+        const cx = rw + (chObj.x || 20) * zoom - sl;
+        const cy = topOff + ch + (chObj.y || 20) * zoom - stp;
+        const cw = Math.max(120, Math.round((chObj.w || 300) * zoom));
+        const chh = Math.max(90, Math.round((chObj.h || 210) * zoom));
+        if (cx + cw > rw && cx < vw && cy + chh > topOff + ch && cy < vh) {
+          const box = document.createElement('div');
+          box.className = 'ox-chart-box';
+          box.style.cssText = `position:absolute;left:${Math.round(cx)}px;top:${Math.round(cy)}px;width:${cw}px;height:${chh}px;pointer-events:none;background:#fff;border:1px solid #cbd5e1;border-radius:6px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,.08);z-index:4`;
+          const cData = extractChartData(sh, chObj);
+          box.innerHTML = renderChartSvg(chObj, cData, chObj.w || 300, chObj.h || 210);
+          const svgEl = box.querySelector('svg');
+          if (svgEl) { svgEl.style.width = '100%'; svgEl.style.height = '100%'; }
+          frag.appendChild(box);
+        }
+      }
+      for (const imObj of (sh.images || [])) {
+        const ix = rw + (imObj.x || 0) * zoom - sl;
+        const iy = topOff + ch + (imObj.y || 0) * zoom - stp;
+        const iw = Math.max(24, Math.round((imObj.w || 180) * zoom));
+        const ih = Math.max(24, Math.round((imObj.h || 120) * zoom));
+        if (ix + iw > rw && ix < vw && iy + ih > topOff + ch && iy < vh) {
+          const imgEl = document.createElement('img');
+          imgEl.src = imObj.src;
+          imgEl.style.cssText = `position:absolute;left:${Math.round(ix)}px;top:${Math.round(iy)}px;width:${iw}px;height:${ih}px;object-fit:contain;pointer-events:none;z-index:3`;
+          frag.appendChild(imgEl);
         }
       }
       selOvl.replaceChildren(frag);

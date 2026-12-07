@@ -125,7 +125,15 @@
     const cosA = rotDeg ? Math.cos(rad) : 1;
     const sinA = rotDeg ? Math.sin(rad) : 0;
     const opacity = (o.opacity != null && o.opacity < 0.99) ? o.opacity : undefined;
+    const hs = (o.horizontalScale && Math.abs(o.horizontalScale - 1) > 0.04) ? Math.max(0.5, Math.min(1.6, o.horizontalScale)) : 1;
     const rotOpt = rotDeg ? PDFLib.degrees(rotDeg) : undefined;
+    let appliedTz = false;
+    if (hs !== 1 && PDFLib.PDFOperator && PDFLib.PDFNumber) {
+      try {
+        page.pushOperators(PDFLib.PDFOperator.of('Tz', [PDFLib.PDFNumber.of(Math.round(hs * 100))]));
+        appliedTz = true;
+      } catch { }
+    }
     let dist = 0;
     const ls = Number(letterSpacing) || 0;
     for (const part of parts) {
@@ -135,15 +143,18 @@
           if (rotOpt) drawOpts.rotate = rotOpt;
           if (opacity !== undefined) drawOpts.opacity = opacity;
           page.drawText(ch, drawOpts);
-          dist += part.font.widthOfTextAtSize(ch, size) + ls;
+          dist += part.font.widthOfTextAtSize(ch, size) * hs + ls;
         }
       } else {
         const drawOpts = { x: x + dist * cosA, y: yBaseline + dist * sinA, size, font: part.font, color };
         if (rotOpt) drawOpts.rotate = rotOpt;
         if (opacity !== undefined) drawOpts.opacity = opacity;
         page.drawText(part.text, drawOpts);
-        dist += part.font.widthOfTextAtSize(part.text, size);
+        dist += part.font.widthOfTextAtSize(part.text, size) * hs;
       }
+    }
+    if (appliedTz && PDFLib.PDFOperator && PDFLib.PDFNumber) {
+      try { page.pushOperators(PDFLib.PDFOperator.of('Tz', [PDFLib.PDFNumber.of(100)])); } catch { }
     }
     return dist;
   }
@@ -219,21 +230,200 @@
 
     let srcGfxDoc = null;
     let srcOrigDoc = null;
+    let selectiveStripOk = false;
+    const exportReport = { reusedFonts: [], substitutedFonts: [], selectivePages: [], fullStripPages: [], complexBgCount: 0 };
+    const isPresBlockEdited = (pb) => !!(pb && (
+      (pb.overlays || []).some((o) => o && (o._dirty || Math.abs(o._dy || 0) > 0.4)) ||
+      (pb.images || []).some((im) => im && (im.dirty || im.deleted))
+    ));
     const hasPreservedPages = paginatedPages.some((pl) => pl.fragments && pl.fragments.some((f) => f.kind === 'preserved-page'));
     if (hasPreservedPages) {
-      let gfxBytes = docModel._exportGraphicsPdfBytes || null;
-      if (!gfxBytes && docModel.sourceBytes && window.PDF_STRUCT && window.PDF_STRUCT.buildGraphicsOnlyPdfBytes) {
-        gfxBytes = await window.PDF_STRUCT.buildGraphicsOnlyPdfBytes(docModel.sourceBytes, null, { stripText: true });
-        docModel._exportGraphicsPdfBytes = gfxBytes;
-      }
-      if (!gfxBytes) gfxBytes = docModel._graphicsPdfBytes || null;
-      if (gfxBytes) {
-        srcGfxDoc = await PDFLib.PDFDocument.load(gfxBytes, { ignoreEncryption: true });
-      }
-      if (docModel.sourceBytes && paginatedPages.some((pl) => pl.fragments && pl.fragments.some((f) => f.block && f.block.isOcrPreserved))) {
+      if (docModel.sourceBytes) {
         srcOrigDoc = await PDFLib.PDFDocument.load(docModel.sourceBytes, { ignoreEncryption: true });
       }
+      const dirtyNativePages = new Set();
+      const dirtyBoxesByPage = new Map();
+      for (const pl of paginatedPages) {
+        const pgH = pl.pageHeight || defaultPageH;
+        for (const f of (pl.fragments || [])) {
+          if (f.kind === 'preserved-page' && f.block && !f.block.isOcrPreserved && !f.block._altSourceBytes && isPresBlockEdited(f.block)) {
+            dirtyNativePages.add(f.sourcePage);
+            const boxes = [];
+            for (const o of (f.block.overlays || [])) {
+              if (!o || o.isOcr || (!o._dirty && Math.abs(o._dy || 0) <= 0.4)) continue;
+              const r0 = (o.runs && o.runs[0]) || {};
+              const sz = r0.fontSize || 11;
+              const ox = o.origX != null ? o.origX : (o.x || 0);
+              const ow = o.origBoxWidth != null ? o.origBoxWidth : (o.boxWidth || 40);
+              const yBase = o.baselineY != null ? o.baselineY : (pgH - (o._origBaseTop != null ? o._origBaseTop : (o.yTop || 0)) - sz * (o.ascent || 0.88));
+              boxes.push({
+                x0: ox,
+                x1: ox + ow,
+                y0: yBase - sz * 0.45,
+                y1: yBase + sz * 1.05,
+                origColor: r0.color || null
+              });
+            }
+            dirtyBoxesByPage.set(f.sourcePage, boxes);
+            exportReport.selectivePages.push(f.sourcePage);
+          }
+        }
+      }
+      if (dirtyNativePages.size > 0) {
+        let gfxBytes = null;
+        if (docModel.sourceBytes && window.PDF_STRUCT && window.PDF_STRUCT.buildGraphicsOnlyPdfBytes) {
+          gfxBytes = await window.PDF_STRUCT.buildGraphicsOnlyPdfBytes(docModel.sourceBytes, dirtyNativePages, {
+            stripText: true,
+            dirtyBoxesByPage
+          });
+          if (gfxBytes) selectiveStripOk = true;
+        }
+        if (!gfxBytes) {
+          gfxBytes = docModel._graphicsPdfBytes || null;
+          selectiveStripOk = false;
+        }
+        if (gfxBytes) {
+          srcGfxDoc = await PDFLib.PDFDocument.load(gfxBytes, { ignoreEncryption: true });
+        }
+      }
     }
+
+    // Cache & inspect original PDF embedded fonts on srcOrigDoc so edited text reuses original fonts when complete & legally embeddable
+    const origFontPool = new Map();
+    const collectSrcFonts = async (pageNum) => {
+      if (!srcOrigDoc || !pageNum || origFontPool.has(pageNum)) return origFontPool.get(pageNum) || [];
+      const list = [];
+      origFontPool.set(pageNum, list);
+      if (pageNum < 1 || pageNum > srcOrigDoc.getPageCount()) return list;
+      const pg = srcOrigDoc.getPage(pageNum - 1);
+      const seenFontDicts = new Set();
+      const visitRes = (res) => {
+        if (!res || !(res instanceof PDFLib.PDFDict)) return;
+        const fd = res.lookupMaybe(PDFLib.PDFName.of('Font'), PDFLib.PDFDict);
+        if (fd) {
+          for (const [kName, refVal] of fd.entries()) {
+            const fDict = srcOrigDoc.context.lookup(refVal, PDFLib.PDFDict);
+            if (!fDict || seenFontDicts.has(fDict)) continue;
+            seenFontDicts.add(fDict);
+            const rawBase = fDict.get(PDFLib.PDFName.of('BaseFont'))?.toString()?.replace(/^\//, '') || '';
+            const cleanBase = rawBase.replace(/^[A-Z]{6}\+/, '');
+            const subtype = fDict.get(PDFLib.PDFName.of('Subtype'))?.toString()?.replace(/^\//, '') || '';
+            let desc = fDict.lookupMaybe(PDFLib.PDFName.of('FontDescriptor'), PDFLib.PDFDict);
+            if (!desc && fDict.get(PDFLib.PDFName.of('DescendantFonts'))) {
+              try {
+                const arr = srcOrigDoc.context.lookup(fDict.get(PDFLib.PDFName.of('DescendantFonts')), PDFLib.PDFArray);
+                const cid = arr && arr.size() > 0 ? srcOrigDoc.context.lookup(arr.get(0), PDFLib.PDFDict) : null;
+                desc = cid?.lookupMaybe(PDFLib.PDFName.of('FontDescriptor'), PDFLib.PDFDict) || null;
+              } catch { }
+            }
+            const ffRef = desc ? (desc.get(PDFLib.PDFName.of('FontFile2')) || desc.get(PDFLib.PDFName.of('FontFile3'))) : null;
+            list.push({
+              resKey: kName.decodeText ? kName.decodeText() : String(kName).replace(/^\//, ''),
+              rawBase,
+              cleanBase,
+              subtype,
+              ffRef,
+              cachedFk: undefined,
+              cachedPdfFont: undefined,
+              triedEmbed: false
+            });
+          }
+        }
+        const xo = res.lookupMaybe(PDFLib.PDFName.of('XObject'), PDFLib.PDFDict);
+        if (xo) {
+          for (const [, xv] of xo.entries()) {
+            try {
+              const xObj = srcOrigDoc.context.lookup(xv);
+              if (xObj && xObj.dict && xObj.dict.get(PDFLib.PDFName.of('Subtype')) === PDFLib.PDFName.of('Form')) {
+                const subRes = xObj.dict.lookupMaybe(PDFLib.PDFName.of('Resources'), PDFLib.PDFDict);
+                if (subRes) visitRes(subRes);
+              }
+            } catch { }
+          }
+        }
+      };
+      try { visitRes(pg.node.Resources()); } catch { }
+      return list;
+    };
+
+    const canFontDrawAll = (pdfFont, fkFont, txt) => {
+      if (!pdfFont || !txt) return false;
+      for (const ch of String(txt)) {
+        if (ch === '\r' || ch === '\n' || ch === '\u200b' || ch === '\ufeff') continue;
+        try { pdfFont.encodeText(ch); } catch { return false; }
+        if (fkFont) {
+          try {
+            const cp = ch.codePointAt(0);
+            const g = fkFont.glyphForCodePoint(cp);
+            if (!g || !g.id) return false;
+          } catch { return false; }
+        }
+      }
+      return true;
+    };
+
+    const resolveFontForRun = async (r, pageNum, textForRun) => {
+      const isB = !!(r.bold || (r.fontWeight && r.fontWeight >= 600));
+      const isI = !!r.italic;
+      const origName = (r.origFontName || '').trim();
+      // Only attempt original PDF embedded font reuse when user has not explicitly picked a different family/bold/italic override
+      if (srcOrigDoc && pageNum && origName && !r.fontModified) {
+        const cleanWant = origName.replace(/^[A-Z]{6}\+/, '').toLowerCase();
+        const pool = await collectSrcFonts(pageNum);
+        const match = pool.find((entry) => {
+          const cb = entry.cleanBase.toLowerCase();
+          return cb === cleanWant || cb.includes(cleanWant) || cleanWant.includes(cb);
+        });
+        if (match) {
+          // Standard 14 exact PDF fonts (Helvetica, Times-Roman, Courier)
+          const stdMap = {
+            'helvetica': 'Helvetica', 'helvetica-bold': 'HelveticaBold', 'helvetica-oblique': 'HelveticaOblique', 'helvetica-boldoblique': 'HelveticaBoldOblique',
+            'times-roman': 'TimesRoman', 'times-bold': 'TimesRomanBold', 'times-italic': 'TimesRomanItalic', 'times-bolditalic': 'TimesRomanBoldItalic',
+            'courier': 'Courier', 'courier-bold': 'CourierBold', 'courier-oblique': 'CourierOblique', 'courier-boldoblique': 'CourierBoldOblique'
+          };
+          const stdName = stdMap[match.cleanBase.toLowerCase()];
+          if (stdName && PDFLib.StandardFonts[stdName]) {
+            const sk = 'std:' + stdName;
+            let sf = embeddedFonts.get(sk);
+            if (!sf) { sf = await pdfDoc.embedFont(PDFLib.StandardFonts[stdName]); embeddedFonts.set(sk, sf); }
+            if (canFontDrawAll(sf, null, textForRun)) {
+              if (!exportReport.reusedFonts.includes(match.cleanBase)) exportReport.reusedFonts.push(match.cleanBase);
+              return sf;
+            }
+          }
+          // Embedded TrueType / OpenType stream check (fsType licensing + full cmap glyph coverage)
+          if (match.ffRef && window.fontkit && !match.triedEmbed) {
+            match.triedEmbed = true;
+            try {
+              const streamObj = srcOrigDoc.context.lookup(match.ffRef);
+              const rawFontBytes = streamObj ? PDFLib.decodePDFRawStream(streamObj).decode() : null;
+              if (rawFontBytes && rawFontBytes.length > 64) {
+                const fk = window.fontkit.create(rawFontBytes);
+                const fsType = (fk['OS/2'] && typeof fk['OS/2'].fsType === 'number') ? fk['OS/2'].fsType : 0;
+                const restricted = (fsType & 0x0f) === 0x02;
+                const hasCmap = !!fk.cmap;
+                if (!restricted && hasCmap) {
+                  match.cachedFk = fk;
+                  match.cachedPdfFont = await pdfDoc.embedFont(rawFontBytes, { subset: true });
+                }
+              }
+            } catch {
+              match.cachedPdfFont = null;
+              match.cachedFk = null;
+            }
+          }
+          if (match.cachedPdfFont && canFontDrawAll(match.cachedPdfFont, match.cachedFk, textForRun)) {
+            if (!exportReport.reusedFonts.includes(match.cleanBase)) exportReport.reusedFonts.push(match.cleanBase);
+            return match.cachedPdfFont;
+          }
+        }
+      }
+      const subFam = FONT_FILES[r.fontFamily] ? r.fontFamily : 'Arial';
+      if (origName && !exportReport.substitutedFonts.some((x) => x.orig === origName)) {
+        exportReport.substitutedFonts.push({ orig: origName, sub: subFam });
+      }
+      return await getFont(subFam, isB, isI);
+    };
 
     const drawOverlayRuns = async (page, ov, pW, pH) => {
       const runs = ov.runs || [];
@@ -270,10 +460,11 @@
         let curLine = [], curW = 0;
         for (const r of lRuns) {
           const isB = !!(r.bold || (r.fontWeight && r.fontWeight >= 600));
-          const f = await getFont(r.fontFamily, isB, r.italic);
+          const f = await resolveFontForRun(r, ov.sourcePage, r.text);
           const fb = isB ? fallbackNotoB : fallbackNotoR;
           const sz = r.fontSize || 11;
-          const w = measureStyledWidth(r.text, sz, f, fb, r.letterSpacing);
+          const hs = (r.horizontalScale && Math.abs(r.horizontalScale - 1) > 0.04) ? r.horizontalScale : 1;
+          const w = measureStyledWidth(r.text, sz, f, fb, r.letterSpacing) * hs;
           if (!angleDeg && curLine.length && curW + w > maxAvailW + 2) {
             visualLines.push(curLine);
             curLine = [];
@@ -330,7 +521,8 @@
           }
           const drawnW = drawStyledText(page, text, sx, sy, sz, f, fb, r.color, r.letterSpacing, {
             angleDeg,
-            opacity: r.opacity
+            opacity: r.opacity,
+            horizontalScale: r.horizontalScale
           });
           if (r.underline && drawnW > 0.5) {
             const uy = sy - Math.max(1.0, sz * 0.12) * cosA;
@@ -486,10 +678,11 @@
       const usableW = pageW - margins.left - margins.right;
       const preservedFrag = pLayout.fragments && pLayout.fragments.find((f) => f.kind === 'preserved-page');
 
+      const presEdited = !!(preservedFrag && preservedFrag.block && isPresBlockEdited(preservedFrag.block));
       let page = null;
-      let activeSrcDoc = (preservedFrag && preservedFrag.block && preservedFrag.block.isOcrPreserved && srcOrigDoc)
+      let activeSrcDoc = (preservedFrag && (!presEdited || (preservedFrag.block && preservedFrag.block.isOcrPreserved)) && srcOrigDoc)
         ? srcOrigDoc
-        : srcGfxDoc;
+        : (srcGfxDoc || srcOrigDoc);
       if (preservedFrag && preservedFrag.block && preservedFrag.block._altSourceBytes) {
         const ab = preservedFrag.block._altSourceBytes;
         activeSrcDoc = altSrcDocs.get(ab);
@@ -530,6 +723,7 @@
       for (const frag of pLayout.fragments) {
         const topY = frag.yTop;
         if (frag.kind === 'preserved-page') {
+          if (!presEdited) continue;
           const blkImgs = (frag.block.images || []).slice().sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0));
           for (const pim of blkImgs) {
             if (pim.dirty || pim.deleted) {
@@ -582,14 +776,16 @@
               }
             }
           }
+          // 1. Paint all dirty OCR/image-backed background patches first so no patch covers neighbor overlay text
           for (const ov of (frag.block.overlays || [])) {
-            if (frag.block.isOcrPreserved) {
-              if (!ov._dirty) continue;
+            if ((frag.block.isOcrPreserved || ov.isOcr) && ov._dirty) {
+              if (ov._complexBgWarning) exportReport.complexBgCount++;
+              const pr = ov._patchRect;
               const ox = ov.origX != null ? ov.origX : (ov.x || 0);
-              const patchX = Math.max(0, ox - 2);
-              const patchTop = ov._origBaseTop != null ? ov._origBaseTop : (ov._baseTop != null ? ov._baseTop : (ov.yTop || 0));
-              const patchW = Math.max(8, (ov.origBoxWidth || ov.boxWidth || 40) + 4);
-              const patchH = Math.max(8, (ov.origH || 14) + 2);
+              const patchX = pr ? pr.x : Math.max(0, ox - 1);
+              const patchTop = pr ? pr.top : (ov._origBaseTop != null ? ov._origBaseTop : (ov._baseTop != null ? ov._baseTop : (ov.yTop || 0)));
+              const patchW = pr ? pr.w : Math.max(8, (ov.origBoxWidth || ov.boxWidth || 40) + 2);
+              const patchH = pr ? pr.h : Math.max(8, (ov.origH || 14) + 1);
               const patchY = Math.max(0, pageH - patchTop - patchH);
               if (ov._patchBytes) {
                 try {
@@ -602,6 +798,13 @@
                 page.drawRectangle({ x: patchX, y: patchY, width: patchW, height: patchH, color: hexToRgb(ov._sampledBg || '#ffffff') });
               }
             }
+          }
+          // 2. Draw text overlays (for selectively-stripped native pages, unedited overlays remain verbatim in source stream!)
+          for (const ov of (frag.block.overlays || [])) {
+            const isOcrOv = !!(frag.block.isOcrPreserved || ov.isOcr);
+            const isDirtyOv = !!(ov._dirty || Math.abs(ov._dy || 0) > 0.4);
+            if (isOcrOv && !isDirtyOv) continue;
+            if (!isOcrOv && selectiveStripOk && !isDirtyOv) continue;
             await drawOverlayRuns(page, ov, pageW, pageH);
           }
         } else if (frag.kind === 'paragraph') {
@@ -843,6 +1046,8 @@
     }
     pdfDoc.setProducer('Pixel Page Word Editor');
     pdfDoc.setTitle((docModel.sourceName || 'document').replace(/\.pdf$/i, ''));
+    docModel._lastExportReport = exportReport;
+    window.__WP_LAST_EXPORT_REPORT = exportReport;
 
     return await pdfDoc.save();
   }

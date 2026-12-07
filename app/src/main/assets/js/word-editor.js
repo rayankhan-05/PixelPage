@@ -101,7 +101,7 @@
 .wp-stack{display:flex;flex-direction:column;align-items:flex-start;gap:14px;min-width:100%;width:max-content;transform-origin:0 0;will-change:transform}
 .wp-page-slot{position:relative;flex:none;margin:0 auto;box-shadow:0 8px 28px rgba(0,0,0,.55);border-radius:3px;overflow:hidden;background:#fff;contain:layout style}
 .wp-page-slot:has(.sel){overflow:visible;z-index:8;contain:none}
-.wp-page{position:absolute;left:0;top:0;background:#ffffff;color:#000000;transform-origin:top left;-webkit-text-size-adjust:none;text-size-adjust:none;box-sizing:border-box;overflow:hidden;contain:layout style paint;will-change:transform}
+.wp-page{position:absolute;left:0;top:0;background:#ffffff;color:#000000;transform-origin:top left;-webkit-text-size-adjust:none;text-size-adjust:none;box-sizing:border-box;overflow:hidden;contain:layout style}
 .wp-page:has(.sel){overflow:visible;contain:none}
 .wp-hdr,.wp-ftr{position:absolute;left:0;right:0;color:#666666;font-family:'PP-Arimo',Arial,sans-serif;font-size:9px;pointer-events:none;user-select:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wp-hdr{display:flex;align-items:center}
@@ -117,9 +117,9 @@
 .wp-img-frame img{display:block;max-width:100%;border-radius:2px;cursor:pointer}
 .wp-img-wrap.sel .wp-img-frame{outline:2px solid #2f6bff;outline-offset:2px}
 .wp-pres-img-cover{position:absolute;background:transparent;pointer-events:none;z-index:1}
-.wp-pres-img{position:absolute;z-index:2;touch-action:none;cursor:pointer;box-sizing:border-box}
+.wp-pres-img{position:absolute;z-index:2;touch-action:pan-x pan-y;cursor:pointer;box-sizing:border-box}
 .wp-pres-img img{width:100%;height:100%;display:block;pointer-events:none}
-.wp-pres-img.sel{outline:2px solid #2f6bff;outline-offset:1px;background:rgba(47,107,255,.06);z-index:45 !important}
+.wp-pres-img.sel{outline:2px solid #2f6bff;outline-offset:1px;background:rgba(47,107,255,.06);touch-action:none;z-index:45 !important}
 .wp-float-layer{position:absolute;inset:0;pointer-events:none;z-index:4;overflow:visible}
 .wp-float-obj{position:absolute;pointer-events:auto;box-sizing:border-box;touch-action:none}
 .wp-float-obj.sel{outline:2px solid #2f6bff;outline-offset:1px}
@@ -197,9 +197,9 @@
 .wp-pres-wrap.bg-ready{background:#fff}
 .wp-pres-wrap.bg-ready .wp-ov-wrap{opacity:1;transition:opacity .12s ease}
 .wp-bg-cv{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;z-index:0}
-.wp-ov-bg-patch{position:absolute;z-index:24;pointer-events:none;background-size:100% 100%;background-repeat:no-repeat}
+.wp-ov-bg-patch{position:absolute;z-index:15;pointer-events:none;background-size:100% 100%;background-repeat:no-repeat}
 .wp-ov-wrap{position:absolute;z-index:35;transform-origin:0 0;background:transparent}
-.wp-ov-wrap:focus-within{z-index:42;outline:1.5px dashed rgba(47,107,255,.65);outline-offset:1px;border-radius:2px}
+.wp-ov-wrap:focus-within{z-index:42;outline:1.5px solid rgba(47,107,255,.85);outline-offset:1px;border-radius:2px;background:rgba(47,107,255,.04)}
 .wp-ov-wrap .wp-p{margin:0;padding:0;outline:none;background:transparent !important;white-space:pre-wrap;word-break:normal;overflow-wrap:break-word;min-height:0}
 .wp-ov-wrap .wp-p.ov-dirty{background:transparent !important}
 .wp-ov-wrap.ocr-idle .wp-p{color:transparent !important;-webkit-text-fill-color:transparent !important;text-shadow:none !important;caret-color:#2f6bff}
@@ -334,6 +334,8 @@
       if (
         prev &&
         prev.fontFamily === r.fontFamily &&
+        (prev.origFontName || '') === (r.origFontName || '') &&
+        !!prev.fontModified === !!r.fontModified &&
         Math.abs((prev.fontSize || 11) - (r.fontSize || 11)) < 0.05 &&
         (prev.color || '#000000') === (r.color || '#000000') &&
         !!prev.bold === !!r.bold &&
@@ -436,10 +438,7 @@
     const bg = r.highlight ? `background-color:${r.highlight};` : '';
     const op = (r.opacity != null && r.opacity < 0.99) ? `opacity:${r.opacity};` : '';
     const fw = r.bold ? Math.max(600, r.fontWeight || 700) : (r.fontWeight && r.fontWeight >= 500 ? r.fontWeight : 400);
-    const hs = (r.horizontalScale && Math.abs(r.horizontalScale - 1) > 0.05)
-      ? `display:inline-block;transform:scaleX(${r.horizontalScale});transform-origin:0 0;`
-      : '';
-    return `font-family:${fam};font-size:${r.fontSize}px;color:${r.color || '#000000'};font-weight:${fw};font-style:${r.italic ? 'italic' : 'normal'};text-decoration:${dec};${bg}${ls}${op}${hs}`;
+    return `font-family:${fam};font-size:${r.fontSize}px;color:${r.color || '#000000'};font-weight:${fw};font-style:${r.italic ? 'italic' : 'normal'};text-decoration:${dec};${bg}${ls}${op}`;
   }
 
   function escapeHtml(s) {
@@ -485,7 +484,10 @@
       ? `border-bottom:${para.borderBottom.width || 1}px solid ${para.borderBottom.color || '#333'};padding-bottom:3px;`
       : '';
 
-    el.style.cssText = `margin:${spaceBefore}px ${indentRight}px ${spaceAfter}px ${indentLeft}px;text-indent:${firstIndent}px;text-align:${para.align || 'left'};line-height:${para.lineSpacing || 1.2};font-size:${r0.fontSize || 11}px;${borderCss}`;
+    const pFam = FONT_STACKS[r0.fontFamily] || FONT_STACKS['Arial'];
+    const pFw = r0.bold ? Math.max(600, r0.fontWeight || 700) : (r0.fontWeight && r0.fontWeight >= 500 ? r0.fontWeight : 400);
+    const pLs = r0.letterSpacing ? `letter-spacing:${r0.letterSpacing}px;` : '';
+    el.style.cssText = `margin:${spaceBefore}px ${indentRight}px ${spaceAfter}px ${indentLeft}px;text-indent:${firstIndent}px;text-align:${para.align || 'left'};line-height:${para.lineSpacing || 1.2};font-family:${pFam};font-size:${r0.fontSize || 11}px;color:${r0.color || '#000000'};font-weight:${pFw};font-style:${r0.italic ? 'italic' : 'normal'};${pLs}${borderCss}`;
     el.innerHTML = renderParaElementInner(para, subRuns, opts.marker || '', opts.width, opts.isMeasure);
     return el;
   }
@@ -1548,6 +1550,8 @@
       const r = getRunAtOffset(b.runs, a.startOff);
       const base = {
         fontFamily: r.fontFamily || 'Arial',
+        origFontName: r.origFontName || '',
+        fontModified: !!r.fontModified,
         fontSize: r.fontSize || 11,
         color: r.color || '#000000',
         highlight: r.highlight || null,
@@ -1588,6 +1592,8 @@
 
     return {
       fontFamily: uniform(runsCovered, (r) => r.fontFamily || 'Arial'),
+      origFontName: uniform(runsCovered, (r) => r.origFontName || ''),
+      fontModified: runsCovered.every((r) => !!r.fontModified),
       fontSize: uniform(runsCovered, (r) => +(r.fontSize || 11).toFixed(1)),
       color: uniform(runsCovered, (r) => (r.color || '#000000').toLowerCase()),
       highlight: uniform(runsCovered, (r) => r.highlight || null),
@@ -1608,6 +1614,13 @@
   function readRunsFromDomPara(pEl, fallbackRun) {
     const out = [];
     const base = defaultRun(fallbackRun);
+    const guardIME = !!(ED && ED._activeInputRefRun);
+    const baseIsDark = (() => {
+      const hx = (base.color || '#000000').replace('#', '');
+      if (hx.length < 6) return true;
+      const r = parseInt(hx.slice(0, 2), 16) || 0, g = parseInt(hx.slice(2, 4), 16) || 0, b = parseInt(hx.slice(4, 6), 16) || 0;
+      return (r * 0.299 + g * 0.587 + b * 0.114) < 200;
+    })();
     const walk = (node, curStyle) => {
       for (const ch of node.childNodes) {
         if (ch.nodeType === 3) {
@@ -1618,17 +1631,40 @@
           if (ch.tagName === 'BR') continue;
           const st = ch.style;
           const next = { ...curStyle };
+          const isNativeRunSpan = ch.tagName === 'SPAN' && ch.dataset && ch.dataset.ri != null;
           if (st.fontFamily) {
             const matched = FAMILIES.find((f) => st.fontFamily.toLowerCase().includes(f.toLowerCase()) || (FONT_STACKS[f] && st.fontFamily.includes(FONT_STACKS[f].split(',')[0].replace(/'/g, ''))));
             if (matched) next.fontFamily = matched;
           }
-          if (st.fontSize) next.fontSize = parseFloat(st.fontSize) || next.fontSize;
-          if (st.color) next.color = rgbCssToHex(st.color) || next.color;
+          if (ch.tagName === 'FONT') {
+            const fFace = ch.getAttribute('face');
+            if (fFace) {
+              const matched = FAMILIES.find((f) => fFace.toLowerCase().includes(f.toLowerCase()));
+              if (matched) next.fontFamily = matched;
+            }
+            const fCol = ch.getAttribute('color');
+            if (fCol) {
+              const parsed = rgbCssToHex(fCol);
+              if (parsed && !(guardIME && baseIsDark && (parsed === '#ffffff' || parsed === '#eef2ff' || parsed === '#f8fafc'))) {
+                next.color = parsed;
+              }
+            }
+          }
+          if (st.fontSize && (isNativeRunSpan || !guardIME)) {
+            next.fontSize = parseFloat(st.fontSize) || next.fontSize;
+          }
+          if (st.color && st.color !== 'transparent') {
+            const parsedCol = rgbCssToHex(st.color);
+            // Guard against Android WebView dark-theme / IME injecting white text over non-white original text
+            const spuriousWhite = !isNativeRunSpan && guardIME && baseIsDark &&
+              (parsedCol === '#ffffff' || parsedCol === '#eef2ff' || parsedCol === '#f1f5f9' || parsedCol === '#f8fafc');
+            if (parsedCol && !spuriousWhite) next.color = parsedCol;
+          }
           if (st.fontWeight) {
             const pw = parseInt(st.fontWeight, 10);
             if (st.fontWeight === 'bold') { next.fontWeight = Math.max(700, next.fontWeight || 700); next.bold = true; }
             else if (!isNaN(pw)) { next.fontWeight = pw; next.bold = pw >= 600; }
-            else { next.bold = false; next.fontWeight = 400; }
+            else if (isNativeRunSpan) { next.bold = false; next.fontWeight = 400; }
           }
           if (st.fontStyle) next.italic = st.fontStyle === 'italic';
           if (st.textDecorationLine || st.textDecoration) {
@@ -1910,7 +1946,7 @@
       return;
     }
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const targetScale = Math.min(2.6, Math.max(0.55, +(ED.scale * dpr).toFixed(2)));
+    const targetScale = Math.min(3.2, Math.max(0.55, +(ED.scale * dpr).toFixed(2)));
     const prevScale = +(cv.dataset.rscale || 0);
     const wantGfx = altBytes ? 'alt' : (isGraphicsOnly ? '1' : '0');
     if (prevScale > 0 && Math.abs(targetScale - prevScale) / prevScale < 0.14 && cv.dataset.renderedGfx === wantGfx) {
@@ -2128,6 +2164,15 @@
               canMove: () => !pim.locked,
               getScale: () => ED ? ED.scale : 1,
               getBounds: () => ({ pgW, pgH }),
+              shouldDeferToText: (ev) => {
+                if (ED && ED.selectedObjectId === pim.id) return false;
+                const hitPad = Math.max(8, Math.min(26, 12 * Math.max(0.5, ED ? ED.scale : 1)));
+                for (const p of presWrap.querySelectorAll('.wp-ov-wrap .wp-p')) {
+                  const rc = p.getBoundingClientRect();
+                  if (ev.clientX >= rc.left - hitPad && ev.clientX <= rc.right + hitPad && ev.clientY >= rc.top - hitPad && ev.clientY <= rc.bottom + hitPad) return true;
+                }
+                return false;
+              },
               onSelect: () => selectEditorObject(pim.id),
               onLongPress: (obj, el, cx, cy) => openImageContextMenu(obj, el, cx, cy),
               onLockedAttempt: () => toast('Image is locked — long-press to unlock'),
@@ -2159,7 +2204,7 @@
             ? Math.max((ov.origBoxWidth || ov.boxWidth || 80) + 40, pgH * 0.85)
             : (ov.maxColW ? Math.max(ov.origBoxWidth || ov.boxWidth || 24, ov.maxColW) : Math.max((ov.boxWidth || 40) + 24, pgW - (ov.x || 0) - 8));
 
-          if (b.isOcrPreserved && ov._dirty && ov._patchDataUrl) {
+          if ((b.isOcrPreserved || ov.isOcr) && ov._dirty && ov._patchDataUrl) {
             const pBg = document.createElement('div');
             pBg.className = 'wp-ov-bg-patch';
             pBg.dataset.ovBg = ov.id;
@@ -2170,7 +2215,7 @@
           }
 
           const ovBox = document.createElement('div');
-          ovBox.className = 'wp-ov-wrap' + (b.isOcrPreserved && !ov._dirty ? ' ocr-idle' : '');
+          ovBox.className = 'wp-ov-wrap' + ((b.isOcrPreserved || ov.isOcr) && !ov._dirty ? ' ocr-idle' : '');
           ovBox.dataset.ovId = ov.id;
           const useFullW = (ov.align === 'center' || ov.align === 'right' || ov.align === 'justify');
           let css = `left:${ov.x || 0}px;top:${(topPx + (ov._dy || 0)).toFixed(2)}px;width:${useFullW ? Math.round(maxW) + 'px' : 'max-content'};min-width:${Math.max(12, Math.min(ov.origBoxWidth || ov.boxWidth || 16, maxW))}px;max-width:${Math.round(maxW)}px;`;
@@ -2423,11 +2468,20 @@
       const matchDom = body.querySelectorAll(`.wp-p[data-bid="${CSS.escape(ED._lastDirtyBid)}"]`);
       if (matchDom.length === 1) {
         const matchFrags = pLayout.fragments.filter((f) => f.kind === 'paragraph' && f.block.id === ED._lastDirtyBid);
-        if (ED._inNativeInput && matchFrags.length === 1) {
-          // Browser contentEditable already updated DOM text & native IME caret cleanly!
-          // Keep fragment bounds (dataset.c0 / dataset.c1) in sync so subsequent keystrokes never replay tail runs.
-          matchDom[0].dataset.c0 = String(matchFrags[0].c0);
-          matchDom[0].dataset.c1 = String(matchFrags[0].c1);
+        const presFrag = isPreserved ? pLayout.fragments.find((f) => f.kind === 'preserved-page') : null;
+        const presOv = presFrag && presFrag.block && (presFrag.block.overlays || []).find((o) => o && o.id === ED._lastDirtyBid);
+        if (ED._inNativeInput && (matchFrags.length === 1 || presOv)) {
+          // Preserve active DOM node & Android IME composition cleanly without tearing down page DOM on every keystroke!
+          if (matchFrags.length === 1) {
+            matchDom[0].dataset.c0 = String(matchFrags[0].c0);
+            matchDom[0].dataset.c1 = String(matchFrags[0].c1);
+          } else if (presOv) {
+            matchDom[0].dataset.c0 = '0';
+            matchDom[0].dataset.c1 = String(runsText(presOv.runs).length);
+            matchDom[0].classList.add('ov-dirty');
+            const ovW = matchDom[0].closest('.wp-ov-wrap');
+            if (ovW) ovW.classList.remove('ocr-idle');
+          }
           const pw = body.querySelector('.wp-pres-wrap');
           if (pw) {
             const pb = (ED.doc.blocks || []).find((x) => x.id === pw.dataset.bid);
@@ -2970,223 +3024,295 @@
     } catch { return null; }
   }
 
+  function computeSafePatchRect(ov, pEl, presWrap) {
+    const ox = ov.origX != null ? ov.origX : (ov.x || 0);
+    const oTop = ov.origYTop != null ? ov.origYTop : (ov._origBaseTop != null ? ov._origBaseTop : (ov._baseTop != null ? ov._baseTop : (ov.yTop || 0)));
+    const owPt = ov.origBoxWidth != null ? ov.origBoxWidth : (ov.boxWidth || pEl.offsetWidth || 40);
+    const ohPt = ov.origH || pEl.offsetHeight || 14;
+    let x0 = Math.max(0, ox - 2);
+    let y0 = Math.max(0, oTop - 1.5);
+    let x1 = ox + Math.max(8, owPt) + 2;
+    let y1 = oTop + Math.max(8, ohPt) + 2.0;
+    // Clamp strictly away from adjacent unedited/sibling overlay boxes so neighbor text lines (e.g. "respon....ty") are never clipped
+    const bid = presWrap && presWrap.dataset ? presWrap.dataset.bid : '';
+    const pb = ED && ED.doc && (ED.doc.blocks || []).find((b) => b && b.id === bid);
+    if (pb && pb.overlays) {
+      for (const sib of pb.overlays) {
+        if (!sib || sib === ov) continue;
+        const sx0 = sib.origX != null ? sib.origX : (sib.x || 0);
+        const sy0 = sib.origYTop != null ? sib.origYTop : (sib._origBaseTop != null ? sib._origBaseTop : (sib._baseTop != null ? sib._baseTop : (sib.yTop || 0)));
+        const sx1 = sx0 + (sib.origBoxWidth || sib.boxWidth || 20);
+        const sy1 = sy0 + (sib.origH || 12);
+        const horizOverlap = Math.min(x1, sx1) - Math.max(x0, sx0);
+        const vertOverlap = Math.min(y1, sy1) - Math.max(y0, sy0);
+        if (horizOverlap > 2) {
+          if (sy0 >= oTop + ohPt * 0.45 && sy0 < y1) y1 = Math.max(y0 + 6, sy0 - 0.5);
+          if (sy1 <= oTop + ohPt * 0.55 && sy1 > y0) y0 = Math.min(y1 - 6, sy1 + 0.5);
+        }
+        if (vertOverlap > 2) {
+          if (sx0 >= ox + owPt * 0.45 && sx0 < x1) x1 = Math.max(x0 + 6, sx0 - 0.5);
+          if (sx1 <= ox + owPt * 0.55 && sx1 > x0) x0 = Math.min(x1 - 6, sx1 + 0.5);
+        }
+      }
+    }
+    return { x: +x0.toFixed(2), top: +y0.toFixed(2), w: +Math.max(8, x1 - x0).toFixed(2), h: +Math.max(8, y1 - y0).toFixed(2) };
+  }
+
+  function buildBgPatchFromCanvas(ov, cv, pgW, pgH, rect) {
+    const sx = cv.width / Math.max(1, pgW);
+    const sy = cv.height / Math.max(1, pgH);
+    const bx = Math.max(0, Math.floor(rect.x * sx));
+    const by = Math.max(0, Math.floor(rect.top * sy));
+    const bw = Math.max(8, Math.min(cv.width - bx, Math.ceil(rect.w * sx)));
+    const bh = Math.max(8, Math.min(cv.height - by, Math.ceil(rect.h * sy)));
+    const cx = cv.getContext('2d', { willReadFrequently: true });
+    const srcImg = cx.getImageData(bx, by, bw, bh).data;
+
+    const pxAt = (rx, ry) => {
+      const cx2 = Math.max(0, Math.min(bw - 1, rx)), cy2 = Math.max(0, Math.min(bh - 1, ry));
+      const off = (cy2 * bw + cx2) * 4;
+      return [srcImg[off], srcImg[off + 1], srcImg[off + 2]];
+    };
+
+    // Foreground text color separates glyph strokes cleanly from background colors/stripes/gradients
+    const fgHex = (ov.runs && ov.runs[0] && ov.runs[0].color) || '#111111';
+    const fClean = fgHex.replace('#', '');
+    const fRgb = fClean.length >= 6
+      ? [parseInt(fClean.slice(0, 2), 16) || 0, parseInt(fClean.slice(2, 4), 16) || 0, parseInt(fClean.slice(4, 6), 16) || 0]
+      : [17, 17, 17];
+
+    // 1. Estimate background strictly from DOMINANT INTERIOR pixels (never pulling exterior white margin across tight banner borders!)
+    const buckets = new Map();
+    const step = Math.max(1, Math.floor((bw * bh) / 4000));
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x += step) {
+        const p = pxAt(x, y);
+        if (Math.hypot(p[0] - fRgb[0], p[1] - fRgb[1], p[2] - fRgb[2]) < 36) continue;
+        const key = ((p[0] >> 4) << 8) | ((p[1] >> 4) << 4) | (p[2] >> 4);
+        let bk = buckets.get(key);
+        if (!bk) { bk = { cnt: 0, sr: 0, sg: 0, sb: 0 }; buckets.set(key, bk); }
+        bk.cnt++; bk.sr += p[0]; bk.sg += p[1]; bk.sb += p[2];
+      }
+    }
+    let bestMode = null;
+    for (const bk of buckets.values()) {
+      if (!bestMode || bk.cnt > bestMode.cnt) bestMode = bk;
+    }
+    const bgMode = bestMode
+      ? [Math.round(bestMode.sr / bestMode.cnt), Math.round(bestMode.sg / bestMode.cnt), Math.round(bestMode.sb / bestMode.cnt)]
+      : pxAt(0, 0);
+    ov._sampledBg = `rgb(${bgMode[0]},${bgMode[1]},${bgMode[2]})`;
+
+    const fgBgDist = Math.hypot(fRgb[0] - bgMode[0], fRgb[1] - bgMode[1], fRgb[2] - bgMode[2]);
+    // Check background color complexity (variance among non-glyph pixels in interior box)
+    let bgVarSum = 0, bgVarCnt = 0;
+    for (let y = 0; y < bh; y += 2) {
+      for (let x = 0; x < bw; x += 2) {
+        const p = pxAt(x, y);
+        if (Math.hypot(p[0] - fRgb[0], p[1] - fRgb[1], p[2] - fRgb[2]) >= Math.max(32, fgBgDist * 0.35)) {
+          bgVarSum += Math.hypot(p[0] - bgMode[0], p[1] - bgMode[1], p[2] - bgMode[2]);
+          bgVarCnt++;
+        }
+      }
+    }
+    const avgBgDev = bgVarCnt ? (bgVarSum / bgVarCnt) : 0;
+    ov._complexBgWarning = avgBgDev > 34;
+
+    // 2. Surgical stroke detection + 1px anti-aliasing dilation (leaves clean gradients, stripes & banners untouched pixel-for-pixel)
+    const isFgLike = (rgb) => {
+      const dF = Math.hypot(rgb[0] - fRgb[0], rgb[1] - fRgb[1], rgb[2] - fRgb[2]);
+      const dM = Math.hypot(rgb[0] - bgMode[0], rgb[1] - bgMode[1], rgb[2] - bgMode[2]);
+      if (fgBgDist > 38) {
+        return dF <= Math.max(46, fgBgDist * 0.56) && dM >= Math.max(16, fgBgDist * 0.16);
+      }
+      return dF < 42 && dM > 28;
+    };
+
+    const N = bw * bh;
+    const rawMask = new Uint8Array(N);
+    const bufR = new Float32Array(N), bufG = new Float32Array(N), bufB = new Float32Array(N);
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        const p = pxAt(x, y);
+        const idx = y * bw + x;
+        bufR[idx] = p[0]; bufG[idx] = p[1]; bufB[idx] = p[2];
+        if (isFgLike(p)) rawMask[idx] = 1;
+      }
+    }
+    const mask = new Uint8Array(N);
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        let hit = 0;
+        for (let ky = -2; ky <= 2 && !hit; ky++) {
+          const yy = y + ky; if (yy < 0 || yy >= bh) continue;
+          for (let kx = -2; kx <= 2; kx++) {
+            const xx = x + kx; if (xx < 0 || xx >= bw) continue;
+            if (rawMask[yy * bw + xx]) { hit = 1; break; }
+          }
+        }
+        mask[y * bw + x] = hit;
+      }
+    }
+
+    // 3. Zero-blur directional clean-neighbor fill: for each glyph pixel, measure horizontal clean flank coherence vs vertical clean flank coherence
+    const origR = bufR.slice(), origG = bufG.slice(), origB = bufB.slice();
+    const rowClean = new Array(bh);
+    for (let y = 0; y < bh; y++) {
+      const xs = [];
+      for (let x = 0; x < bw; x++) if (!mask[y * bw + x]) xs.push(x);
+      rowClean[y] = xs;
+    }
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        const idx = y * bw + x;
+        if (!mask[idx]) continue;
+        // Find closest clean pixels left & right on same scanline
+        let lx = -1, rx = -1;
+        for (let dx = x - 1; dx >= 0; dx--) if (!mask[y * bw + dx]) { lx = dx; break; }
+        for (let dx = x + 1; dx < bw; dx++) if (!mask[y * bw + dx]) { rx = dx; break; }
+        // Find closest clean pixels top & bottom in same column
+        let ty = -1, by2 = -1;
+        for (let dy = y - 1; dy >= 0; dy--) if (!mask[dy * bw + x]) { ty = dy; break; }
+        for (let dy = y + 1; dy < bh; dy++) if (!mask[dy * bw + x]) { by2 = dy; break; }
+
+        let hSample = null, hErr = 1e9;
+        if (lx >= 0 && rx >= 0) {
+          const iL = y * bw + lx, iR = y * bw + rx;
+          const t = (x - lx) / Math.max(1, rx - lx);
+          hErr = Math.hypot(origR[iL] - origR[iR], origG[iL] - origG[iR], origB[iL] - origB[iR]);
+          hSample = [origR[iL] * (1 - t) + origR[iR] * t, origG[iL] * (1 - t) + origG[iR] * t, origB[iL] * (1 - t) + origB[iR] * t];
+        } else if (lx >= 0 || rx >= 0) {
+          const cx2 = lx >= 0 ? lx : rx;
+          const iC = y * bw + cx2;
+          hErr = Math.hypot(origR[iC] - bgMode[0], origG[iC] - bgMode[1], origB[iC] - bgMode[2]) * 1.4;
+          hSample = [origR[iC], origG[iC], origB[iC]];
+        }
+
+        let vSample = null, vErr = 1e9;
+        if (ty >= 0 && by2 >= 0) {
+          const iT = ty * bw + x, iB = by2 * bw + x;
+          const t = (y - ty) / Math.max(1, by2 - ty);
+          vErr = Math.hypot(origR[iT] - origR[iB], origG[iT] - origG[iB], origB[iT] - origB[iB]);
+          vSample = [origR[iT] * (1 - t) + origR[iB] * t, origG[iT] * (1 - t) + origG[iB] * t, origB[iT] * (1 - t) + origB[iB] * t];
+        } else if (ty >= 0 || by2 >= 0) {
+          const cy2 = ty >= 0 ? ty : by2;
+          const iC = cy2 * bw + x;
+          vErr = Math.hypot(origR[iC] - bgMode[0], origG[iC] - bgMode[1], origB[iC] - bgMode[2]) * 1.4;
+          vSample = [origR[iC], origG[iC], origB[iC]];
+        }
+
+        let chosen = bgMode;
+        if (hSample && vSample) {
+          if (hErr <= vErr * 0.9 && hErr < 42) chosen = hSample;
+          else if (vErr < hErr * 0.9 && vErr < 42) chosen = vSample;
+          else if (hErr <= vErr) chosen = hSample;
+          else chosen = vSample;
+        } else if (hSample) chosen = hSample;
+        else if (vSample) chosen = vSample;
+
+        bufR[idx] = chosen[0]; bufG[idx] = chosen[1]; bufB[idx] = chosen[2];
+      }
+    }
+
+    const patchCv = document.createElement('canvas');
+    patchCv.width = bw;
+    patchCv.height = bh;
+    const px = patchCv.getContext('2d');
+    const out = px.createImageData(bw, bh);
+    const od = out.data;
+    for (let i = 0; i < N; i++) {
+      const o = i * 4;
+      od[o] = Math.max(0, Math.min(255, Math.round(bufR[i])));
+      od[o + 1] = Math.max(0, Math.min(255, Math.round(bufG[i])));
+      od[o + 2] = Math.max(0, Math.min(255, Math.round(bufB[i])));
+      od[o + 3] = 255;
+    }
+    px.putImageData(out, 0, 0);
+    const dataUrl = patchCv.toDataURL('image/png');
+    patchCv.width = patchCv.height = 0;
+    return { dataUrl, bytes: dataUrlToUint8ArraySync(dataUrl), complexWarning: ov._complexBgWarning };
+  }
+
+  function applyPatchToDom(ov, presWrap, ovWrap, rect, dataUrl) {
+    let pBg = presWrap.querySelector(`.wp-ov-bg-patch[data-ov-bg="${CSS.escape(ov.id)}"]`);
+    if (!pBg) {
+      pBg = document.createElement('div');
+      pBg.className = 'wp-ov-bg-patch';
+      pBg.dataset.ovBg = ov.id;
+      presWrap.insertBefore(pBg, presWrap.querySelector('.wp-ov-wrap') || ovWrap);
+    }
+    pBg.style.cssText = `left:${rect.x}px;top:${rect.top}px;width:${rect.w}px;height:${rect.h}px;background-image:url(${dataUrl});`;
+  }
+
   function reconstructLocalBgPatch(ov, pEl) {
     try {
       const ovWrap = pEl && pEl.closest && pEl.closest('.wp-ov-wrap');
       const presWrap = ovWrap && ovWrap.closest('.wp-pres-wrap');
       if (!presWrap || !ovWrap) return;
       ovWrap.classList.remove('ocr-idle');
-      if (presWrap.dataset.ocrPreserved !== '1') return;
+      if (presWrap.dataset.ocrPreserved !== '1' && !ov.isOcr) return;
 
-      const ox = ov.origX != null ? ov.origX : (ov.x || 0);
-      const oTop = ov._origBaseTop != null ? ov._origBaseTop : (ov._baseTop != null ? ov._baseTop : (ov.yTop || 0));
-      const owPt = ov.origBoxWidth != null ? ov.origBoxWidth : (ov.boxWidth || pEl.offsetWidth || 40);
-      const ohPt = ov.origH || pEl.offsetHeight || 14;
+      const rect = computeSafePatchRect(ov, pEl, presWrap);
+      ov._patchRect = rect;
       if (ov._patchDataUrl) {
-        let pBg = presWrap.querySelector(`.wp-ov-bg-patch[data-ov-bg="${CSS.escape(ov.id)}"]`);
-        if (!pBg) {
-          pBg = document.createElement('div');
-          pBg.className = 'wp-ov-bg-patch';
-          pBg.dataset.ovBg = ov.id;
-          presWrap.insertBefore(pBg, ovWrap);
-        }
-        pBg.style.cssText = `left:${Math.max(0, ox - 2)}px;top:${Math.max(0, oTop - 1)}px;width:${Math.max(8, owPt + 4)}px;height:${Math.max(8, ohPt + 2)}px;background-image:url(${ov._patchDataUrl});`;
+        applyPatchToDom(ov, presWrap, ovWrap, rect, ov._patchDataUrl);
         return;
       }
 
-      const cv = presWrap._cleanBgCanvas || presWrap.querySelector('.wp-bg-cv');
-      if (!cv || cv.width < 10 || cv.height < 10) return;
       const pgW = parseFloat(presWrap.closest('.wp-page')?.style.width) || 595;
       const pgH = parseFloat(presWrap.closest('.wp-page')?.style.height) || 842;
-      const sx = cv.width / Math.max(1, pgW);
-      const sy = cv.height / Math.max(1, pgH);
-      const bx = Math.max(0, Math.floor((ox - 2) * sx));
-      const by = Math.max(0, Math.floor((oTop - 1) * sy));
-      const bw = Math.max(8, Math.min(cv.width - bx, Math.ceil((owPt + 4) * sx)));
-      const bh = Math.max(8, Math.min(cv.height - by, Math.ceil((ohPt + 2) * sy)));
-      const cx = cv.getContext('2d', { willReadFrequently: true });
-      const pad = 6;
-      const sx0 = Math.max(0, bx - pad), sy0 = Math.max(0, by - pad);
-      const sw0 = Math.min(cv.width - sx0, bw + pad * 2), sh0 = Math.min(cv.height - sy0, bh + pad * 2);
-      const srcImg = cx.getImageData(sx0, sy0, sw0, sh0).data;
+      const hiCv = (ov.sourcePage && ED && ED._hiResBgCache && ED._hiResBgCache.get(ov.sourcePage)) || null;
+      const cv = hiCv || presWrap._cleanBgCanvas || presWrap.querySelector('.wp-bg-cv');
+      if (!cv || cv.width < 10 || cv.height < 10) return;
 
-      const pxAt = (rx, ry) => {
-        const cx2 = Math.max(0, Math.min(sw0 - 1, rx)), cy2 = Math.max(0, Math.min(sh0 - 1, ry));
-        const off = (cy2 * sw0 + cx2) * 4;
-        return [srcImg[off], srcImg[off + 1], srcImg[off + 2]];
-      };
+      const built = buildBgPatchFromCanvas(ov, cv, pgW, pgH, rect);
+      ov._patchDataUrl = built.dataUrl;
+      ov._patchBytes = built.bytes;
+      applyPatchToDom(ov, presWrap, ovWrap, rect, ov._patchDataUrl);
 
-      // Parse known foreground text color so glyph detection separates strokes from patterns/shapes cleanly
-      const fgHex = (ov.runs && ov.runs[0] && ov.runs[0].color) || '#111111';
-      const fClean = fgHex.replace('#', '');
-      const fRgb = fClean.length >= 6
-        ? [parseInt(fClean.slice(0, 2), 16) || 0, parseInt(fClean.slice(2, 4), 16) || 0, parseInt(fClean.slice(4, 6), 16) || 0]
-        : [17, 17, 17];
-
-      // Estimate perimeter median background from outer top/bottom/left/right collar strips
-      const pr = [], pg = [], pb = [];
-      const dxOff = bx - sx0, dyOff = by - sy0;
-      for (let x = 0; x < bw; x += 2) {
-        const pt = pxAt(dxOff + x, Math.max(0, dyOff - 2));
-        const pb2 = pxAt(dxOff + x, Math.min(sh0 - 1, dyOff + bh + 1));
-        pr.push(pt[0], pb2[0]); pg.push(pt[1], pb2[1]); pb.push(pt[2], pb2[2]);
-      }
-      for (let y = 0; y < bh; y += 2) {
-        const pl = pxAt(Math.max(0, dxOff - 2), dyOff + y);
-        const pr2 = pxAt(Math.min(sw0 - 1, dxOff + bw + 1), dyOff + y);
-        pr.push(pl[0], pr2[0]); pg.push(pl[1], pr2[1]); pb.push(pl[2], pr2[2]);
-      }
-      pr.sort((a, b) => a - b); pg.sort((a, b) => a - b); pb.sort((a, b) => a - b);
-      const mid = pr.length >> 1;
-      const bgMed = pr.length ? [pr[mid], pg[mid], pb[mid]] : pxAt(0, 0);
-      ov._sampledBg = `rgb(${bgMed[0]},${bgMed[1]},${bgMed[2]})`;
-
-      const fgBgDist = Math.hypot(fRgb[0] - bgMed[0], fRgb[1] - bgMed[1], fRgb[2] - bgMed[2]);
-      const isFgLike = (rgb) => {
-        const dF = Math.hypot(rgb[0] - fRgb[0], rgb[1] - fRgb[1], rgb[2] - fRgb[2]);
-        const dB = Math.hypot(rgb[0] - bgMed[0], rgb[1] - bgMed[1], rgb[2] - bgMed[2]);
-        if (fgBgDist > 40) return dF < dB * 0.95 && dB > Math.max(22, fgBgDist * 0.25);
-        return dB > 36;
-      };
-
-      // Build interior glyph mask + 2px halo dilation; untouched non-glyph background pixels remain verbatim!
-      const N = bw * bh;
-      const rawMask = new Uint8Array(N);
-      const bufR = new Float32Array(N), bufG = new Float32Array(N), bufB = new Float32Array(N);
-      for (let y = 0; y < bh; y++) {
-        for (let x = 0; x < bw; x++) {
-          const p = pxAt(dxOff + x, dyOff + y);
-          const idx = y * bw + x;
-          bufR[idx] = p[0]; bufG[idx] = p[1]; bufB[idx] = p[2];
-          if (isFgLike(p)) rawMask[idx] = 1;
-        }
-      }
-      const mask = new Uint8Array(N);
-      for (let y = 0; y < bh; y++) {
-        for (let x = 0; x < bw; x++) {
-          let hit = 0;
-          for (let ky = -2; ky <= 2 && !hit; ky++) {
-            const yy = y + ky; if (yy < 0 || yy >= bh) continue;
-            for (let kx = -2; kx <= 2; kx++) {
-              const xx = x + kx; if (xx < 0 || xx >= bw) continue;
-              if (rawMask[yy * bw + xx]) { hit = 1; break; }
+      // Upgrade low-DPI screen patches asynchronously to >= 2.6x resolution so zoomed/exported backgrounds stay razor-sharp
+      const curScale = cv.width / Math.max(1, pgW);
+      if (curScale < 2.25 && ov.sourcePage && ED && ED.pdfCtrl && ED.pdfCtrl.renderPageCanvas && !ov._hiResUpgradeStarted) {
+        ov._hiResUpgradeStarted = true;
+        const myEd = ED;
+        const targetHiScale = Math.min(3.2, Math.max(2.6, 1750 / Math.max(pgW, pgH)));
+        (async () => {
+          try {
+            if (!myEd._hiResBgCache) myEd._hiResBgCache = new Map();
+            let cachedCv = myEd._hiResBgCache.get(ov.sourcePage);
+            if (!cachedCv) {
+              if (!myEd._hiResBgPending) myEd._hiResBgPending = new Map();
+              let p = myEd._hiResBgPending.get(ov.sourcePage);
+              if (!p) {
+                const offCv = document.createElement('canvas');
+                p = myEd.pdfCtrl.renderPageCanvas(ov.sourcePage, offCv, targetHiScale).then((ok) => {
+                  if (ok && offCv.width > 20) { myEd._hiResBgCache.set(ov.sourcePage, offCv); return offCv; }
+                  offCv.width = offCv.height = 0;
+                  return null;
+                }).catch(() => null);
+                myEd._hiResBgPending.set(ov.sourcePage, p);
+              }
+              cachedCv = await p;
             }
-          }
-          mask[y * bw + x] = hit;
-        }
+            if (!cachedCv || ED !== myEd) return;
+            const hiBuilt = buildBgPatchFromCanvas(ov, cachedCv, pgW, pgH, rect);
+            ov._patchDataUrl = hiBuilt.dataUrl;
+            ov._patchBytes = hiBuilt.bytes;
+            if (presWrap.isConnected) applyPatchToDom(ov, presWrap, ovWrap, rect, ov._patchDataUrl);
+          } catch { }
+        })();
       }
-
-      // Clean boundary samples (filtering out neighbor glyphs) along top, bottom, left, right borders
-      const cleanEdge = (samples) => samples.map((p, idx) => {
-        if (!isFgLike(p)) return p;
-        for (let d = 1; d < 12; d++) {
-          if (idx - d >= 0 && !isFgLike(samples[idx - d])) return samples[idx - d];
-          if (idx + d < samples.length && !isFgLike(samples[idx + d])) return samples[idx + d];
-        }
-        return bgMed;
-      });
-      const topRaw = [], botRaw = [], leftRaw = [], rightRaw = [];
-      for (let x = 0; x < bw; x++) {
-        topRaw.push(pxAt(dxOff + x, Math.max(0, dyOff - 1)));
-        botRaw.push(pxAt(dxOff + x, Math.min(sh0 - 1, dyOff + bh)));
-      }
-      for (let y = 0; y < bh; y++) {
-        leftRaw.push(pxAt(Math.max(0, dxOff - 1), dyOff + y));
-        rightRaw.push(pxAt(Math.min(sw0 - 1, dxOff + bw), dyOff + y));
-      }
-      const topStrip = cleanEdge(topRaw), botStrip = cleanEdge(botRaw);
-      const leftStrip = cleanEdge(leftRaw), rightStrip = cleanEdge(rightRaw);
-
-      let errV = 0, errH = 0;
-      for (let x = 0; x < bw; x++) errV += Math.abs(topStrip[x][0] - botStrip[x][0]) + Math.abs(topStrip[x][1] - botStrip[x][1]) + Math.abs(topStrip[x][2] - botStrip[x][2]);
-      for (let y = 0; y < bh; y++) errH += Math.abs(leftStrip[y][0] - rightStrip[y][0]) + Math.abs(leftStrip[y][1] - rightStrip[y][1]) + Math.abs(leftStrip[y][2] - rightStrip[y][2]);
-      errV /= Math.max(1, bw * 3);
-      errH /= Math.max(1, bh * 3);
-
-      const useVert = errV <= errH * 0.92 && errV < 30;
-      const useHoriz = !useVert && errH < errV * 0.92 && errH < 30;
-
-      // Initialize masked glyph pixels using dominant directional pattern (vertical stripes / horizontal bands / harmonic blend)
-      for (let y = 0; y < bh; y++) {
-        const ty = bh > 1 ? y / (bh - 1) : 0.5;
-        for (let x = 0; x < bw; x++) {
-          const idx = y * bw + x;
-          if (!mask[idx]) continue;
-          const tx = bw > 1 ? x / (bw - 1) : 0.5;
-          if (useVert) {
-            bufR[idx] = topStrip[x][0] * (1 - ty) + botStrip[x][0] * ty;
-            bufG[idx] = topStrip[x][1] * (1 - ty) + botStrip[x][1] * ty;
-            bufB[idx] = topStrip[x][2] * (1 - ty) + botStrip[x][2] * ty;
-          } else if (useHoriz) {
-            bufR[idx] = leftStrip[y][0] * (1 - tx) + rightStrip[y][0] * tx;
-            bufG[idx] = leftStrip[y][1] * (1 - tx) + rightStrip[y][1] * tx;
-            bufB[idx] = leftStrip[y][2] * (1 - tx) + rightStrip[y][2] * tx;
-          } else {
-            const vR = topStrip[x][0] * (1 - ty) + botStrip[x][0] * ty;
-            const vG = topStrip[x][1] * (1 - ty) + botStrip[x][1] * ty;
-            const vB = topStrip[x][2] * (1 - ty) + botStrip[x][2] * ty;
-            const hR = leftStrip[y][0] * (1 - tx) + rightStrip[y][0] * tx;
-            const hG = leftStrip[y][1] * (1 - tx) + rightStrip[y][1] * tx;
-            const hB = leftStrip[y][2] * (1 - tx) + rightStrip[y][2] * tx;
-            bufR[idx] = (vR + hR) * 0.5;
-            bufG[idx] = (vG + hG) * 0.5;
-            bufB[idx] = (vB + hB) * 0.5;
-          }
-        }
-      }
-
-      // 2D Jacobi harmonic diffusion on masked glyph pixels for non-striped graphics/photos/corners
-      if (!useVert && !useHoriz) {
-        for (let pass = 0; pass < 18; pass++) {
-          for (let y = 1; y < bh - 1; y++) {
-            for (let x = 1; x < bw - 1; x++) {
-              const idx = y * bw + x;
-              if (!mask[idx]) continue;
-              bufR[idx] = (bufR[idx - 1] + bufR[idx + 1] + bufR[idx - bw] + bufR[idx + bw]) * 0.25;
-              bufG[idx] = (bufG[idx - 1] + bufG[idx + 1] + bufG[idx - bw] + bufG[idx + bw]) * 0.25;
-              bufB[idx] = (bufB[idx - 1] + bufB[idx + 1] + bufB[idx - bw] + bufB[idx + bw]) * 0.25;
-            }
-          }
-        }
-      }
-
-      const patchCv = document.createElement('canvas');
-      patchCv.width = bw;
-      patchCv.height = bh;
-      const px = patchCv.getContext('2d');
-      const out = px.createImageData(bw, bh);
-      const od = out.data;
-      for (let i = 0; i < N; i++) {
-        const o = i * 4;
-        od[o] = Math.max(0, Math.min(255, Math.round(bufR[i])));
-        od[o + 1] = Math.max(0, Math.min(255, Math.round(bufG[i])));
-        od[o + 2] = Math.max(0, Math.min(255, Math.round(bufB[i])));
-        od[o + 3] = 255;
-      }
-      px.putImageData(out, 0, 0);
-      ov._patchDataUrl = patchCv.toDataURL('image/png');
-      ov._patchBytes = dataUrlToUint8ArraySync(ov._patchDataUrl);
-      patchCv.width = patchCv.height = 0;
-
-      let pBg = presWrap.querySelector(`.wp-ov-bg-patch[data-ov-bg="${CSS.escape(ov.id)}"]`);
-      if (!pBg) {
-        pBg = document.createElement('div');
-        pBg.className = 'wp-ov-bg-patch';
-        pBg.dataset.ovBg = ov.id;
-        presWrap.insertBefore(pBg, ovWrap);
-      }
-      pBg.style.cssText = `left:${Math.max(0, ox - 2)}px;top:${Math.max(0, oTop - 1)}px;width:${Math.max(8, owPt + 4)}px;height:${Math.max(8, ohPt + 2)}px;background-image:url(${ov._patchDataUrl});`;
     } catch (_) { }
   }
 
-  function syncSingleParagraphFromDom(pEl) {
+  function syncSingleParagraphFromDom(pEl, refOverride) {
     const bid = pEl.dataset.bid;
     const loc = findBlockLocation(ED.doc.blocks, bid);
     if (!loc || loc.block.kind !== 'paragraph') return null;
     const block = loc.block;
     const c0 = +(pEl.dataset.c0 || 0);
     const c1 = +(pEl.dataset.c1 || 0);
-    const fallbackRun = getRunAtOffset(block.runs, c0);
+    const fallbackRun = refOverride || (ED && ED._activeInputRefRun) || getRunAtOffset(block.runs, c0);
     const newFragRuns = readRunsFromDomPara(pEl, fallbackRun);
     const oldFragLen = c1 - c0;
     const newFragLen = runsText(newFragRuns).length;
@@ -4221,6 +4347,12 @@
     }
 
     repaginateAndRender(a, focusAfter);
+    for (const p of paras) {
+      if (p && p.isOcr && p._dirty && !p._patchDataUrl) {
+        const el = document.querySelector(`.wp-p[data-bid="${CSS.escape(p.id)}"]`);
+        if (el) reconstructLocalBgPatch(p, el);
+      }
+    }
   }
 
   function insertTextAtCursor(text, styleOverride) {
@@ -4309,7 +4441,25 @@
     const st = inspectSelectionFormatting();
     const famSel = $('#wp-fam');
     if (famSel) {
-      famSel.value = st.fontFamily === 'mixed' ? '__mixed__' : st.fontFamily;
+      famSel.querySelectorAll('option[data-dyn="1"]').forEach((o) => o.remove());
+      const origClean = (st.origFontName && st.origFontName !== 'mixed')
+        ? String(st.origFontName).replace(/^[A-Z]{6}\+/, '').trim()
+        : '';
+      const subName = st.fontFamily === 'mixed' ? 'mixed' : st.fontFamily;
+      if (origClean && !st.fontModified && subName !== 'mixed' && origClean.toLowerCase() !== subName.toLowerCase()) {
+        const dyn = document.createElement('option');
+        dyn.dataset.dyn = '1';
+        dyn.value = subName;
+        dyn.textContent = `${origClean.slice(0, 16)} → ${subName}`;
+        dyn.title = `Detected PDF font: ${origClean} (preview/substitute: ${subName})`;
+        famSel.insertBefore(dyn, famSel.firstElementChild?.nextSibling || null);
+        famSel.value = subName;
+        famSel.selectedIndex = [...famSel.options].indexOf(dyn);
+        famSel.title = dyn.title;
+      } else {
+        famSel.value = st.fontFamily === 'mixed' ? '__mixed__' : st.fontFamily;
+        famSel.title = subName === 'mixed' ? 'Mixed fonts' : subName;
+      }
     }
     const szSel = $('#wp-sz');
     if (szSel) {
@@ -4595,7 +4745,29 @@
     });
 
     // Live input inside any page
-    vp.addEventListener('compositionstart', () => { if (ED) ED.composing = true; });
+    const captureInputRefRun = (targetEl) => {
+      try {
+        const a = captureAnchor();
+        if (a && a.startBid) {
+          const loc = findBlockLocation(ED.doc.blocks, a.startBid);
+          if (loc) {
+            ED._activeInputRefRun = getRunAtOffset(loc.block.runs, a.startOff);
+            const pEl = targetEl && targetEl.closest ? targetEl.closest('.wp-p') : null;
+            if (pEl) {
+              const ovW = pEl.closest('.wp-ov-wrap');
+              if (ovW) ovW.classList.remove('ocr-idle');
+            }
+            return;
+          }
+        }
+      } catch { }
+      ED._activeInputRefRun = null;
+    };
+    vp.addEventListener('compositionstart', (e) => {
+      if (!ED) return;
+      ED.composing = true;
+      captureInputRefRun(e.target);
+    });
     vp.addEventListener('compositionend', (e) => {
       if (!ED) return;
       ED.composing = false;
@@ -4605,16 +4777,20 @@
         const anchor = captureAnchor();
         ED._inNativeInput = true;
         try {
-          syncSingleParagraphFromDom(pEl);
+          syncSingleParagraphFromDom(pEl, ED._activeInputRefRun);
           repaginateAndRender(anchor, true);
         } finally {
           ED._inNativeInput = false;
+          ED._activeInputRefRun = null;
         }
+      } else {
+        ED._activeInputRefRun = null;
       }
     });
 
     vp.addEventListener('beforeinput', (e) => {
       if (!ED || ED.composing || e.isComposing || e.inputType === 'insertCompositionText') return;
+      captureInputRefRun(e.target);
       if (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak') {
         e.preventDefault();
         handleEnterKey();
@@ -4647,13 +4823,14 @@
       ED._inNativeInput = true;
       try {
         if (pEl && pEl.dataset.bid) {
-          syncSingleParagraphFromDom(pEl);
+          syncSingleParagraphFromDom(pEl, ED._activeInputRefRun);
         } else {
           syncBodyDomToDoc(body);
         }
         repaginateAndRender(anchor, true);
       } finally {
         ED._inNativeInput = false;
+        ED._activeInputRefRun = null;
       }
     });
 
@@ -4823,47 +5000,73 @@
 
     const placeCaretAtPoint = (clientX, clientY, selectWord = false) => {
       if (!ED) return false;
+      const sc = Math.max(0.25, ED.scale || 1);
       let hitEl = null;
       try { hitEl = document.elementFromPoint(clientX, clientY); } catch { }
       let pEl = hitEl && hitEl.closest ? hitEl.closest('.wp-p') : null;
       let body = (hitEl && hitEl.closest ? hitEl.closest('.wp-body') : null) || (pEl && pEl.closest('.wp-body'));
       if (!body) {
         const bodies = [...vp.querySelectorAll('.wp-body')];
+        const bodyPad = Math.max(18, Math.round(16 * sc));
         for (const b of bodies) {
           const rc = b.getBoundingClientRect();
-          if (clientX >= rc.left - 16 && clientX <= rc.right + 16 && clientY >= rc.top - 16 && clientY <= rc.bottom + 16) {
+          if (clientX >= rc.left - bodyPad && clientX <= rc.right + bodyPad && clientY >= rc.top - bodyPad && clientY <= rc.bottom + bodyPad) {
             body = b; break;
           }
         }
       }
       if (!body) return false;
       const isPresBody = body.dataset.bodyPres === '1';
-      if (!pEl || isPresBody) {
-        // Screen-space bounding-box hit test accurate at ANY zoom level across overlapping cards & multi-column layouts
-        const ps = [...body.querySelectorAll('.wp-p')];
+      // Prefer paragraph inside tapped table cell when tapping cell padding
+      const hitCell = !pEl && hitEl && hitEl.closest ? hitEl.closest('td,th') : null;
+      const searchScope = (hitCell && body.contains(hitCell) && hitCell.querySelector('.wp-p')) ? hitCell : body;
+      if (!pEl || isPresBody || hitCell) {
+        // Screen-space containment-first + line-rect hit test accurate at ANY zoom & scroll position
+        const ps = [...searchScope.querySelectorAll('.wp-p')];
         let bestP = pEl || null;
+        let bestContains = false;
         let bestScore = Infinity;
-        const maxHitDist = isPresBody ? 22 : 48;
+        let bestArea = Infinity;
+        const maxHitDist = isPresBody ? Math.max(30, Math.min(90, 18 * sc)) : Math.max(52, Math.min(110, 28 * sc));
+        const prePad = maxHitDist + 18;
         const tmpRng = document.createRange();
         for (const p of ps) {
           const rc = p.getBoundingClientRect();
           if (!rc || (rc.width < 1 && rc.height < 1)) continue;
           const bdx = clientX < rc.left ? (rc.left - clientX) : (clientX > rc.right ? (clientX - rc.right) : 0);
           const bdy = clientY < rc.top ? (rc.top - clientY) : (clientY > rc.bottom ? (clientY - rc.bottom) : 0);
-          if (Math.hypot(bdx, bdy) > maxHitDist + 8) continue;
+          if (bdx > prePad || bdy > prePad) continue;
           let minLineD = Math.hypot(bdx, bdy * 1.35);
+          let containsExact = false;
           try {
             tmpRng.selectNodeContents(p);
-            for (const cr of tmpRng.getClientRects()) {
-              const dx = clientX < cr.left ? (cr.left - clientX) : (clientX > cr.right ? (clientX - cr.right) : 0);
-              const dy = clientY < cr.top ? (cr.top - clientY) : (clientY > cr.bottom ? (clientY - cr.bottom) : 0);
-              const d = (dx === 0 && dy === 0) ? 0 : Math.hypot(dx, dy * 1.35);
-              if (d < minLineD) minLineD = d;
-              if (minLineD === 0) break;
+            const cRects = tmpRng.getClientRects();
+            if (cRects && cRects.length) {
+              for (const cr of cRects) {
+                const dx = clientX < cr.left ? (cr.left - clientX) : (clientX > cr.right ? (clientX - cr.right) : 0);
+                const dy = clientY < cr.top ? (cr.top - clientY) : (clientY > cr.bottom ? (clientY - cr.bottom) : 0);
+                if (dx === 0 && dy === 0) {
+                  containsExact = true;
+                  minLineD = 0;
+                  break;
+                }
+                const d = Math.hypot(dx, dy * 1.35);
+                if (d < minLineD) minLineD = d;
+              }
+            } else if (bdx === 0 && bdy === 0) {
+              containsExact = true;
             }
-          } catch { }
-          if (minLineD < bestScore) {
+          } catch {
+            if (bdx === 0 && bdy === 0) containsExact = true;
+          }
+          const area = Math.max(1, rc.width * rc.height);
+          const betterHit =
+            (containsExact && !bestContains) ||
+            (containsExact === bestContains && (minLineD < bestScore - 0.5 || (Math.abs(minLineD - bestScore) <= 0.5 && area < bestArea)));
+          if (betterHit) {
+            bestContains = containsExact;
             bestScore = minLineD;
+            bestArea = area;
             bestP = p;
           }
         }
@@ -4880,16 +5083,35 @@
         try {
           if (document.caretPositionFromPoint) {
             const cp = document.caretPositionFromPoint(clientX, clientY);
-            if (cp && cp.offsetNode && pEl.contains(cp.offsetNode)) {
+            if (cp && cp.offsetNode && cp.offsetNode.nodeType === 3 && pEl.contains(cp.offsetNode)) {
               node = cp.offsetNode;
               off = cp.offset || 0;
             }
           } else if (document.caretRangeFromPoint) {
             const cr = document.caretRangeFromPoint(clientX, clientY);
-            if (cr && cr.startContainer && pEl.contains(cr.startContainer)) {
+            if (cr && cr.startContainer && cr.startContainer.nodeType === 3 && pEl.contains(cr.startContainer)) {
               node = cr.startContainer;
               off = cr.startOffset || 0;
             }
+          }
+        } catch { }
+      }
+      // Sanity-check native caret hit against zoomed transform coordinate drift
+      if (node && node.nodeType === 3 && pEl.contains(node)) {
+        try {
+          const chk = document.createRange();
+          const len = node.textContent.length;
+          const o0 = Math.max(0, Math.min(len, off));
+          chk.setStart(node, o0 > 0 && o0 === len ? len - 1 : o0);
+          chk.setEnd(node, Math.min(len, o0 + (o0 < len ? 1 : 0)));
+          const rr = chk.getBoundingClientRect();
+          const maxDriftX = Math.max(36, 18 * sc);
+          const maxDriftY = Math.max(22, rr.height * 1.2 + 8);
+          if (rr && rr.height > 0 && (
+            clientX < rr.left - maxDriftX || clientX > rr.right + maxDriftX ||
+            clientY < rr.top - maxDriftY || clientY > rr.bottom + maxDriftY
+          )) {
+            node = null;
           }
         } catch { }
       }
@@ -4996,11 +5218,28 @@
             zoomCommitTimer = setTimeout(commitPinchZoom, 140);
           }
         }
+        return;
+      }
+      // Recover single-tap when Android WebView cancels pointerup inside zoomed overflow container before any scroll occurred
+      if (ED && lastCanceledTap && (!e.touches || e.touches.length === 0) && e.changedTouches && e.changedTouches.length === 1 && !pinchActive && !longPressFired) {
+        const ct = e.changedTouches[0];
+        const dist = Math.hypot(ct.clientX - lastCanceledTap.x, ct.clientY - lastCanceledTap.y);
+        const sDelta = Math.hypot(vp.scrollLeft - lastCanceledTap.scrollL, vp.scrollTop - lastCanceledTap.scrollT);
+        const dt = Date.now() - lastCanceledTap.t;
+        const cand = lastCanceledTap;
+        lastCanceledTap = null;
+        if (dist <= 20 && sDelta <= 8 && dt < 550 && !cand.moved) {
+          ED._touchHandledAt = performance.now();
+          placeCaretAtPoint(ct.clientX, ct.clientY, false);
+          setTimeout(() => { if (ED && PTR.size === 0) syncKbdLayout(); }, 30);
+        }
       }
     };
 
+    let lastCanceledTap = null;
     const onVpPointerDown = (e) => {
       if (!ED || touchPinching) return;
+      lastCanceledTap = null;
       PTR.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (PTR.size === 2) {
         const pts = [...PTR.values()];
@@ -5016,33 +5255,31 @@
       if (hitImgOnly) {
         const pgBody = e.target.closest('.wp-body');
         if (pgBody) {
+          const hitPad = Math.max(8, Math.min(28, 10 * Math.max(0.5, ED.scale || 1)));
           for (const p of pgBody.querySelectorAll('.wp-ov-wrap .wp-p')) {
             const rc = p.getBoundingClientRect();
-            if (e.clientX >= rc.left - 6 && e.clientX <= rc.right + 6 && e.clientY >= rc.top - 6 && e.clientY <= rc.bottom + 6) {
+            if (e.clientX >= rc.left - hitPad && e.clientX <= rc.right + hitPad && e.clientY >= rc.top - hitPad && e.clientY <= rc.bottom + hitPad) {
               textUnderTap = true; break;
             }
           }
         }
       }
-      const onObj = !!(e.target && e.target.closest && (
-        e.target.closest('.wp-hdl,.wp-hdl-rot,.wp-img-frame,.wp-float-obj,.wp-draw-cv.active,button,input,select') ||
-        (hitImgOnly && !textUnderTap && (!ED || ED.selectedObjectId !== e.target.closest('.wp-pres-img')?.dataset?.oid ? false : true))
-      ));
       const isBlockTap = !!(e.target && e.target.closest && e.target.closest('.wp-hdl,.wp-hdl-rot,.wp-img-frame,.wp-float-obj,.wp-draw-cv.active,button,input,select'));
       if (inBody) ED._ptrDownInBody = true;
       longPressFired = false;
       clearTimeout(longPressTm);
+      const inEditFocus = !!(document.activeElement && vp.contains(document.activeElement) && document.activeElement.isContentEditable);
       if (PTR.size === 1 && !isBlockTap && (!hitImgOnly || textUnderTap) && inBody) {
-        downSingle = { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now(), pointerType: e.pointerType };
+        downSingle = { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now(), pointerType: e.pointerType, moved: false, panGesture: false, hadEditFocus: inEditFocus, scrollL: vp.scrollLeft, scrollT: vp.scrollTop };
+        const capturedDown = downSingle;
         longPressTm = setTimeout(() => {
-          if (!ED || !downSingle || pinchActive || ED._selDragging) return;
+          if (!ED || !downSingle || downSingle.id !== capturedDown.id || capturedDown.moved || pinchActive || ED._selDragging) return;
+          const sDelta = Math.hypot(vp.scrollLeft - capturedDown.scrollL, vp.scrollTop - capturedDown.scrollT);
+          if (sDelta >= 5) { capturedDown.moved = true; return; }
           longPressFired = true;
           ED._longPressGuardUntil = performance.now() + 500;
-          const sel = window.getSelection();
-          if (!sel || sel.isCollapsed || !sel.toString().trim()) {
-            placeCaretAtPoint(downSingle.x, downSingle.y, true);
-          }
-        }, 340);
+          placeCaretAtPoint(capturedDown.x, capturedDown.y, true);
+        }, 380);
       } else {
         downSingle = null;
       }
@@ -5082,9 +5319,19 @@
         applyZoomLive(pinchBaseScale * (dist / pinchBaseDist), fx, fy);
       } else if (downSingle && downSingle.id === e.pointerId) {
         const mv = Math.hypot(e.clientX - downSingle.x, e.clientY - downSingle.y);
-        if (mv >= 15) {
+        const sDelta = Math.hypot(vp.scrollLeft - downSingle.scrollL, vp.scrollTop - downSingle.scrollT);
+        const moveThresh = downSingle.hadEditFocus ? 16 : 12;
+        if (mv >= moveThresh || sDelta >= 6) {
+          downSingle.moved = true;
           clearTimeout(longPressTm);
-          if (ED._ptrDownInBody && !pinchActive) ED._selDragging = true;
+          if (!downSingle.hadEditFocus && (e.pointerType === 'touch' || sDelta >= 6 || !e.target?.closest?.('.wp-p'))) {
+            downSingle.panGesture = true;
+          } else if (e.pointerType !== 'touch' && mv >= 16 && !downSingle.hadEditFocus) {
+            // Unfocused drag across viewport acts as pan/scroll unless selection already active
+            downSingle.panGesture = true;
+          } else if (ED._ptrDownInBody && !pinchActive && mv >= 18) {
+            ED._selDragging = true;
+          }
         }
       }
     };
@@ -5096,6 +5343,9 @@
       const wasDrag = !!(ED && ED._selDragging);
       const isLongCancel = (e.type === 'pointercancel' && !pinchActive && !wasDrag);
       const tapRec = (downSingle && downSingle.id === e.pointerId) ? downSingle : null;
+      if (tapRec && e.type === 'pointercancel' && !wasDrag && !tapRec.moved) {
+        lastCanceledTap = tapRec;
+      }
       if (tapRec && !isLongCancel) downSingle = null;
       if (ED && PTR.size === 0) {
         ED._ptrDownInBody = false;
@@ -5114,10 +5364,20 @@
         }
         return;
       }
-      if (ED && tapRec && e.type === 'pointerup' && !pinchActive && !wasDrag && !longPressFired) {
+      if (tapRec && tapRec.panGesture && !pinchActive) {
+        try {
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount && vp.contains(sel.anchorNode)) sel.removeAllRanges();
+          if (document.activeElement && vp.contains(document.activeElement)) document.activeElement.blur();
+        } catch { }
+      }
+      if (ED && tapRec && e.type === 'pointerup' && !pinchActive && !wasDrag && !longPressFired && !tapRec.moved) {
         const dist = Math.hypot(e.clientX - tapRec.x, e.clientY - tapRec.y);
+        const sDelta = Math.hypot(vp.scrollLeft - tapRec.scrollL, vp.scrollTop - tapRec.scrollT);
         const dt = Date.now() - tapRec.t;
-        if (dist <= 14 && dt < 450) {
+        if (dist <= 20 && sDelta <= 8 && dt < 650) {
+          lastCanceledTap = null;
+          if (e.pointerType === 'touch') ED._touchHandledAt = performance.now();
           placeCaretAtPoint(e.clientX, e.clientY, false);
         }
       }
@@ -5138,7 +5398,11 @@
     };
     const onVpMouseBlock = (e) => {
       if (!ED) return;
-      if (longPressFired || (ED._longPressGuardUntil && performance.now() < ED._longPressGuardUntil)) {
+      if (
+        longPressFired ||
+        (ED._longPressGuardUntil && performance.now() < ED._longPressGuardUntil) ||
+        (ED._touchHandledAt && performance.now() - ED._touchHandledAt < 450 && !(e.target && e.target.closest && e.target.closest('button,input,select')))
+      ) {
         e.preventDefault();
         e.stopPropagation();
       }
@@ -5252,11 +5516,17 @@
       if (!ED || ED.composing) return;
       if (!selRaf) selRaf = requestAnimationFrame(flushSelChange);
     };
+    const onFocusIn = (e) => {
+      if (!ED || ED.composing) return;
+      if (e.target && e.target.closest && e.target.closest('.wp-p')) syncToolbarUI();
+    };
+    vp.addEventListener('focusin', onFocusIn);
     document.addEventListener('selectionchange', onSelChange);
     ED._cleanups.push(() => {
       clearTimeout(selDragIdleTimer);
       clearTimeout(zoomCommitTimer);
       if (selRaf) { cancelAnimationFrame(selRaf); selRaf = 0; }
+      vp.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('selectionchange', onSelChange);
     });
 
@@ -5264,7 +5534,7 @@
     $('#wp-fam').addEventListener('change', (e) => {
       if (e.target.value === '__mixed__') return;
       if (ED.savedAnchorBeforeSelect) restoreAnchor(ED.savedAnchorBeforeSelect, true);
-      applyFormatting({ fontFamily: e.target.value });
+      applyFormatting({ fontFamily: e.target.value, fontModified: true });
     });
 
     $('#wp-sz').addEventListener('change', (e) => {
@@ -5412,7 +5682,9 @@
         const k = btn.dataset.k;
         const st = inspectSelectionFormatting();
         const nextVal = st[k] === true ? false : true;
-        applyFormatting({ [k]: nextVal });
+        const patch = { [k]: nextVal };
+        if (k === 'bold' || k === 'italic') patch.fontModified = true;
+        applyFormatting(patch);
         try { btn.scrollIntoView({ block: 'nearest', inline: 'center' }); } catch { }
       }
       else if (act === 'align') {
@@ -6106,6 +6378,11 @@
     }
     if (ed._objectUrls) ed._objectUrls.length = 0;
     if (ed._mCache) ed._mCache.clear();
+    if (ed._hiResBgCache) {
+      for (const c of ed._hiResBgCache.values()) { try { c.width = c.height = 0; } catch { } }
+      ed._hiResBgCache.clear();
+    }
+    if (ed._hiResBgPending) ed._hiResBgPending.clear();
     if (ed._resolvedPages) ed._resolvedPages.clear();
     if (ed.hydratedPages) ed.hydratedPages.clear();
     if (ed.pdfCtrl) {
@@ -6211,6 +6488,8 @@
           ED.doc.nativePages = finalDoc.nativePages;
           ED.doc.headerText = finalDoc.headerText;
           ED.doc.footerText = finalDoc.footerText;
+          ED.doc.diagnostics = finalDoc.diagnostics || ED.doc.diagnostics;
+          if (ED.doc.diagnostics) window.__WP_LAST_DIAGNOSTICS = ED.doc.diagnostics;
           syncOcrBannerUi();
           if (hdrChanged) {
             ED.renderEpoch = (ED.renderEpoch || 1) + 1;

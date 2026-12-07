@@ -77,7 +77,7 @@ import java.util.concurrent.Executors
 class MainActivity : AppCompatActivity() {
 
     companion object {
-        private const val BUILD_CACHE_TAG = "R6.01-20261203-r15"
+        private const val BUILD_CACHE_TAG = "R6.01-20261207-r16"
     }
 
     private lateinit var rootContainer: FrameLayout
@@ -261,6 +261,7 @@ class MainActivity : AppCompatActivity() {
             if (r.resultCode == RESULT_OK && uri != null && f != null) {
                 try {
                     contentResolver.openOutputStream(uri)?.use { o -> f.inputStream().use { it.copyTo(o) } }
+                    try { f.delete() } catch (_: Exception) {}
                     toast("Saved")
                     notifySaveResult(true, "Saved", queryDisplayName(uri))
                 } catch (e: Exception) {
@@ -292,6 +293,7 @@ class MainActivity : AppCompatActivity() {
                     val savedName = queryDisplayName(uri)
                     activeDocUri = uri
                     activeDocName = savedName
+                    try { f.delete() } catch (_: Exception) {}
                     toast("Saved as $savedName")
                     notifySaveResult(true, "Saved as $savedName", savedName)
                 } catch (e: Exception) {
@@ -558,6 +560,7 @@ class MainActivity : AppCompatActivity() {
             val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)
             if (uri != null) {
                 contentResolver.openOutputStream(uri)?.use { o -> f.inputStream().use { it.copyTo(o) } }
+                try { f.delete() } catch (_: Exception) {}
                 toast("Saved to Downloads/Pixel Page")
             } else {
                 toast("Could not save file")
@@ -648,6 +651,7 @@ class MainActivity : AppCompatActivity() {
                 (contentResolver.openOutputStream(uri, "wt") ?: contentResolver.openOutputStream(uri))?.use { o ->
                     f.inputStream().use { it.copyTo(o) }
                 } ?: throw IllegalStateException("Could not open original file")
+                try { f.delete() } catch (_: Exception) {}
                 toast("Overwrote ${activeDocName.ifBlank { "original PDF" }}")
                 notifySaveResult(true, "Saved changes to original file", activeDocName)
             } catch (_: Exception) {
@@ -1556,8 +1560,11 @@ class MainActivity : AppCompatActivity() {
                     view: WebView, request: WebResourceRequest
                 ): WebResourceResponse? {
                     val u = request.url
+                    val sch = (u.scheme ?: "").lowercase(java.util.Locale.US)
+                    // Allow in-memory data/blob/about resources cleanly (strictly zero network access)
+                    if (sch == "data" || sch == "blob" || sch == "about") return null
                     // K4 Strictly Offline Policy: allow ONLY local appassets.androidplatform.net requests
-                    if (u.host != WebViewAssetLoader.DEFAULT_DOMAIN || u.scheme != "https") {
+                    if (u.host != WebViewAssetLoader.DEFAULT_DOMAIN || sch != "https") {
                         return WebResourceResponse(
                             "text/plain",
                             "utf-8",
@@ -1600,7 +1607,11 @@ class MainActivity : AppCompatActivity() {
                     view: WebView, request: WebResourceRequest
                 ): Boolean {
                     val u = request.url
-                    return !(u.scheme == "https" && u.host == WebViewAssetLoader.DEFAULT_DOMAIN)
+                    val sch = (u.scheme ?: "").lowercase(java.util.Locale.US)
+                    if (!request.isForMainFrame && (sch == "data" || sch == "blob" || sch == "about")) {
+                        return false
+                    }
+                    return !(sch == "https" && u.host == WebViewAssetLoader.DEFAULT_DOMAIN)
                 }
             }
 

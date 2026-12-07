@@ -470,6 +470,11 @@
 #docpv.bars-hid .dpv-shtbar{transform:translate3d(0,calc(-100% - 200px - var(--sat,0px)),0);opacity:0;pointer-events:none}
 .dpv-shtbar::-webkit-scrollbar{display:none}
 .dpv-body{position:relative;flex:1;overflow:auto;-webkit-overflow-scrolling:touch;padding:0;touch-action:pan-x pan-y;overscroll-behavior:none;background:#2b2f38;will-change:scroll-position}
+#docpv.html-view .dpv-body{overflow:hidden;touch-action:auto;background:#0e0f12}
+#docpv.html-view .dpv-sizer{width:100%!important;height:100%!important;min-width:100%;min-height:100%;background:transparent}
+#docpv.html-view .dpv-stage{position:relative!important;width:100%!important;height:100%!important;box-sizing:border-box;padding:0!important;transform:none!important;contain:none!important;display:flex;align-items:flex-start;justify-content:center}
+.dpv-html-shell{position:relative;overflow:hidden;background:#fff;box-sizing:border-box;flex:none}
+.dpv-html-shell.desk{border-radius:10px;box-shadow:0 12px 34px rgba(0,0,0,.45)}
 .dpv-sizer{position:relative;min-width:100%;min-height:100%;pointer-events:auto;background:#2b2f38}
 html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{background:#c7cbd4}
 .dpv-stage{position:absolute;left:0;top:0;box-sizing:border-box;padding:var(--dpv-pad-top,calc(64px + var(--sat,0px))) 10px calc(118px + var(--sab,0px));transform-origin:0 0;will-change:transform;contain:layout style}
@@ -868,6 +873,9 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
 
   function disposeDocStateResources(state) {
     if (!state) return;
+    try { if (state._htmlMsgFn) window.removeEventListener('message', state._htmlMsgFn); } catch (_) { }
+    state._htmlMsgFn = null;
+    try { document.getElementById('dpv-html-frame')?.remove(); } catch (_) { }
     try { if (state._barCtrl && state._barCtrl.destroy) state._barCtrl.destroy(); } catch (_) { }
     state._barCtrl = null;
     try { if (state._scrub && state._scrub.destroy) state._scrub.destroy(); } catch (_) { }
@@ -1191,14 +1199,17 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
     const curPg = DOCPV.pages && DOCPV.pages[DOCPV.cur || 0];
     const sheetSuffix = curPg && curPg.sheetName && DOCPV.sheetPageMap && Object.keys(DOCPV.sheetPageMap).length > 1
       ? ` · ${curPg.sheetName}` : '';
-    const subTxt = DOCPV.isXls && DOCPV._xlsGrid && !DOCPV.xlsPagedMode
-      ? `${DOCPV.ext.toUpperCase()} · Sheet ${(DOCPV.curSheetIdx || 0) + 1}`
-      : (DOCPV.pages && DOCPV.pages.length
-        ? `${kindLbl} ${DOCPV.cur + 1} / ${DOCPV.pages.length} · ${DOCPV.ext.toUpperCase()}${sheetSuffix}`
-        : `${DOCPV.ext.toUpperCase()} · ${window.fsz(DOCPV.raw.byteLength)}`);
+    const htmlFrameW = DOCPV._htmlFrameW || (DOCPV.htmlMode === 'mobile' ? Math.max(320, Math.round(document.getElementById('dpv-body')?.clientWidth || window.innerWidth || 390)) : 1024);
+    const subTxt = DOCPV.isHtml
+      ? `HTML · ${DOCPV.htmlMode === 'mobile' ? `Mobile ${htmlFrameW}px` : `Desktop ${htmlFrameW}px`}${DOCPV._curHtmlPath ? ' · ' + DOCPV._curHtmlPath : ''}`
+      : (DOCPV.isXls && DOCPV._xlsGrid && !DOCPV.xlsPagedMode
+        ? `${DOCPV.ext.toUpperCase()} · Sheet ${(DOCPV.curSheetIdx || 0) + 1}`
+        : (DOCPV.pages && DOCPV.pages.length
+          ? `${kindLbl} ${DOCPV.cur + 1} / ${DOCPV.pages.length} · ${DOCPV.ext.toUpperCase()}${sheetSuffix}`
+          : `${DOCPV.ext.toUpperCase()} · ${window.fsz(DOCPV.raw.byteLength)}`));
     top.innerHTML = `
       <button class="vb" data-a="docpvback" aria-label="Back">${window.ic('back')}</button>
-      <div class="dpv-title" data-a="dpvjump" style="cursor:pointer"><b>${esc(DOCPV.name.replace(/\.(docx?|pptx?|xlsx?|ods|csv|rtf|txt|md|html?)$/i, ''))}</b><small id="dpv-sub">${esc(subTxt)}</small></div>
+      <div class="dpv-title" data-a="dpvjump" style="cursor:pointer"><b>${esc(DOCPV.name.replace(/\.(docx?|pptx?|xlsx?|ods|odt|odp|epub|cbz|xps|xml|json|csv|rtf|txt|md|html?)$/i, ''))}</b><small id="dpv-sub">${esc(subTxt)}</small></div>
       <button class="vb" data-a="dpvsrch" aria-label="Search">${window.ic('find')}</button>
       <button class="vb" data-a="dpvmenu" aria-label="More options">${window.ic('more')}</button>`;
   }
@@ -1243,6 +1254,17 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
         <button class="dpv-act" data-a="pptprev">${dpvIcon('preview')}<span>Preview</span></button>
         <button class="dpv-act" data-a="pptproj">${dpvIcon('projection')}<span>Projection</span></button>
         <button class="dpv-act" data-a="wordedit">${dpvIcon('edit')}<span>Edit</span></button>
+      </div>`;
+    } else if (DOCPV.isHtml) {
+      bar.className = 'dpv-pill';
+      bar.style.display = '';
+      const canBack = !!(DOCPV._htmlStack && DOCPV._htmlStack.length);
+      bar.innerHTML = `<div class="dpv-pill-grab"></div><div class="dpv-pill-row">
+        <button class="dpv-act ${canBack ? '' : 'dim'}" data-a="htmlback">${window.ic('back')}<span>Page Back</span></button>
+        <button class="dpv-act ${DOCPV.htmlMode !== 'mobile' ? 'on' : ''}" data-a="htmldesk">${dpvIcon('preview')}<span>Desktop</span></button>
+        <button class="dpv-act ${DOCPV.htmlMode === 'mobile' ? 'on' : ''}" data-a="htmlmob">${dpvIcon('mobile')}<span>Mobile</span></button>
+        <button class="dpv-act ${DOCPV.htmlSource ? 'on' : ''}" data-a="htmlsrc">${dpvIcon('edit')}<span>${DOCPV.htmlSource ? 'Web View' : 'Source'}</span></button>
+        <button class="dpv-act" data-a="docpvpdf">${window.ic('file')}<span>Save PDF</span></button>
       </div>`;
     } else if ((DOCPV.pages && DOCPV.pages.length) || (DOCPV.ext === 'xlsx' && window.OFFICE_EXCEL_EDITOR)) {
       bar.className = 'vpill';
@@ -1322,7 +1344,7 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
   }
 
   function getDpvBaseWidth(body) {
-    if (!body) return 360;
+    if (!body) return Math.min(Math.max(240, window.innerWidth || 360), 820);
     return Math.min(Math.max(240, body.clientWidth || window.innerWidth || 360), 820);
   }
 
@@ -1330,9 +1352,10 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
     const body = document.getElementById('dpv-body');
     const stage = document.getElementById('dpv-stage');
     if (!body || !stage || !state) return;
-    const baseW = state.baseW || getDpvBaseWidth(body);
+    const baseW = body.clientWidth > 0 ? getDpvBaseWidth(body) : (state.baseW || getDpvBaseWidth(body));
     state.baseW = baseW;
     stage.style.width = baseW + 'px';
+    stage.style.maxWidth = '100%';
     stage.style.transition = '';
     if (state._cam) {
       state._cam.setScale(Math.max(1, Math.min(4.5, state.zoom || 1)));
@@ -1341,6 +1364,7 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
       state.zoom = z;
       stage.style.transform = `translate3d(0px, 0px, 0) scale(${z.toFixed(4)})`;
     }
+    if ((state.zoom || 1) <= 1.01 && body.scrollLeft) body.scrollLeft = 0;
   }
 
   function computeDpvLayout(state, body) {
@@ -1349,7 +1373,10 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
     const stCs = stage ? getComputedStyle(stage) : null;
     const vw = (body && body.clientWidth) || window.innerWidth || 360;
     const vh = (body && body.clientHeight) || window.innerHeight || 640;
-    const cw = state.baseW || getDpvBaseWidth(body);
+    const freshW = getDpvBaseWidth(body);
+    const cw = (vw > 0 && (!state.baseW || state.baseW > vw + 1 || Math.abs(freshW - state.baseW) > 1)) ? freshW : (state.baseW || freshW);
+    state.baseW = cw;
+    if (stage) stage.style.width = cw + 'px';
     const padX = 10, gap = 12;
     const padTop = stCs ? (parseFloat(stCs.paddingTop) || 12) : 12;
     const padBot = stCs ? (parseFloat(stCs.paddingBottom) || 118) : 118;
@@ -1437,6 +1464,10 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
     const stage = document.getElementById('dpv-stage');
     const body = document.getElementById('dpv-body');
     docpv.style.setProperty('--dpv-pad-top', targetPadTop + 'px');
+    if (DOCPV.isHtml && !DOCPV.htmlSource) {
+      if (typeof syncHtmlViewerGeometry === 'function') syncHtmlViewerGeometry(DOCPV);
+      return;
+    }
     if (stage && Math.abs((parseFloat(stage.style.paddingTop) || 0) - targetPadTop) > 0.5) {
       stage.style.paddingTop = targetPadTop + 'px';
     }
@@ -1543,9 +1574,10 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
       const sw = cw * cam.s;
       const sh = ch * cam.s;
       if (sizer && sizer.classList && sizer.classList.contains('dpv-sizer')) {
-        sizer.style.width = Math.max(vw, Math.ceil(sw)) + 'px';
+        sizer.style.width = cam.s <= 1.01 ? '100%' : (Math.max(vw, Math.ceil(sw)) + 'px');
         sizer.style.height = Math.max(1, Math.ceil(sh)) + 'px';
       }
+      if (cam.s <= 1.01 && body.scrollLeft) body.scrollLeft = 0;
       const centerX = sw < vw ? (vw - sw) * 0.5 : 0;
       stage.style.transition = '';
       stage.style.transform = `translate3d(${centerX.toFixed(2)}px, 0px, 0) scale(${cam.s.toFixed(4)})`;
@@ -1629,6 +1661,10 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
     };
 
     const applyCamNow = (withHiRes) => {
+      if (state.isHtml && !state.htmlSource) {
+        if (typeof syncHtmlViewerGeometry === 'function') syncHtmlViewerGeometry(state);
+        return;
+      }
       state.zoom = cam.s;
       computeDpvLayout(state, body);
       syncSizerGeometry();
@@ -1654,9 +1690,9 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
       state.zoom = clampedS;
       computeDpvLayout(state, body);
       syncSizerGeometry();
-      const maxX = Math.max(0, ((state._layout?.cw || body.clientWidth) * clampedS) - (body.clientWidth || 360));
+      const maxX = clampedS <= 1.01 ? 0 : Math.max(0, ((state._layout?.cw || body.clientWidth) * clampedS) - (body.clientWidth || 360));
       const maxY = dpvModel ? dpvModel.maxScroll() : Math.max(0, ((state._layout?.ch || 0) * clampedS) - (body.clientHeight || 640));
-      body.scrollLeft = Math.max(0, Math.min(maxX, targetSL));
+      body.scrollLeft = clampedS <= 1.01 ? 0 : Math.max(0, Math.min(maxX, targetSL));
       body.scrollTop = Math.max(0, Math.min(maxY, targetST));
       syncPageAndVisibility();
       if (state._scrub && state._scrub.syncMetrics) state._scrub.syncMetrics();
@@ -1748,14 +1784,19 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
     }
 
     const refreshBaseWidth = () => {
+      if (state.isHtml && !state.htmlSource) {
+        if (typeof syncHtmlViewerGeometry === 'function') syncHtmlViewerGeometry(state);
+        return;
+      }
       const nbw = getDpvBaseWidth(body);
-      if (!state.baseW || Math.abs(nbw - state.baseW) > 2) {
+      if (!state.baseW || Math.abs(nbw - state.baseW) > 1) {
         state.baseW = nbw;
         stage.style.width = nbw + 'px';
         syncDocTextScales(state);
       }
       layoutDocViewer();
       applyCamNow(false);
+      if ((state.zoom || 1) <= 1.01 && body.scrollLeft) body.scrollLeft = 0;
     };
     state.baseW = getDpvBaseWidth(body);
     stage.style.width = state.baseW + 'px';
@@ -1788,6 +1829,7 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
       return [t.clientX - br.left, t.clientY - br.top];
     };
     body.addEventListener('touchstart', (e) => {
+      if (state.isHtml && !state.htmlSource) return;
       if (e.touches.length >= 2) {
         const a = relTouch(e.touches[0]), b = relTouch(e.touches[1]);
         pinch = {
@@ -1811,6 +1853,7 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
       }
     }, { passive: false });
     body.addEventListener('touchend', (e) => {
+      if (state.isHtml && !state.htmlSource) return;
       if (e.touches.length < 2 && pinch) {
         pinch = null;
         scheduleHiResCardRefresh(state, 120);
@@ -1832,6 +1875,7 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
     }, { passive: true });
 
     body.addEventListener('wheel', (e) => {
+      if (state.isHtml && !state.htmlSource) return;
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         const br = body.getBoundingClientRect();
@@ -2286,9 +2330,11 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
         updateDpvTopBar();
         await mountPagesIntoDocStage(state);
       } else if (ext === 'xlsx' || ext === 'xls' || ext === 'ods') {
-        if (isZip) {
+        if (isZip || (ext === 'xls' && window.OFFICE_CFB)) {
           if (ext === 'ods') {
             state.workbook = await parseOdsSheetsOffline(raw);
+          } else if (ext === 'xls') {
+            state.workbook = OFFICE_CFB.parseLegacyXlsWorkbook ? OFFICE_CFB.parseLegacyXlsWorkbook(raw) : null;
           }
           if (window.OFFICE_EXCEL_EDITOR && typeof OFFICE_EXCEL_EDITOR.mountGridViewer === 'function') {
             if (state._cam && state._cam.destroy) { try { state._cam.destroy(); } catch { } state._cam = null; }
@@ -2364,19 +2410,75 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
           stage.innerHTML = `<div class="card2"><div id="docpvbody" style="overflow:auto;max-height:66vh"><table style="width:100%;border-collapse:collapse;font-size:12px">${rows.map((r, ri) =>
             `<tr>${r.map((c) => `<${ri === 0 ? 'th' : 'td'} style="border:1px solid var(--ln);padding:6px 8px;text-align:left">${esc(c)}</${ri === 0 ? 'th' : 'td'}>`).join('')}</tr>`).join('')}</table></div></div>`;
         }
-      } else if (ext === 'txt' || ext === 'md' || ext === 'html' || ext === 'htm') {
-        state.text = new TextDecoder().decode(raw);
+      } else if (ext === 'txt' || ext === 'md' || ext === 'xml' || ext === 'json') {
+        let txt = new TextDecoder('utf-8', { fatal: false }).decode(raw);
+        if (ext === 'json') {
+          try { txt = JSON.stringify(JSON.parse(txt), null, 2); } catch { }
+        }
+        state.text = txt;
         state.editableText = true;
         if (typeof pageCanvas === 'function') {
-          state.pages = buildTextDocumentPages(state.text, ext);
+          state.pages = buildTextDocumentPages(state.text, ext === 'md' ? 'md' : 'txt');
           updateDpvTopBar();
           await mountPagesIntoDocStage(state);
         } else {
-          const bodyH = (ext === 'html' || ext === 'htm')
-            ? `<div class="docpv-html" style="background:#fff;color:#111;padding:14px;border-radius:8px;overflow:auto;font:14px/1.55 sans-serif">${(typeof clean === 'function') ? clean(state.text) : esc(state.text)}</div>`
-            : `<pre style="white-space:pre-wrap;font:13px/1.6 monospace;margin:0">${esc(state.text.slice(0, 120000))}</pre>`;
-          stage.innerHTML = `<div class="card2"><div id="docpvbody">${bodyH}</div></div>`;
+          stage.innerHTML = `<div class="card2"><div id="docpvbody"><pre style="white-space:pre-wrap;font:13px/1.6 monospace;margin:0">${esc(state.text.slice(0, 120000))}</pre></div></div>`;
         }
+      } else if (ext === 'html' || ext === 'htm') {
+        state.isHtml = true;
+        const autoMob = (window.innerWidth || 400) < 768 ? 'mobile' : 'desktop';
+        state.htmlMode = fileObj.htmlMode || autoMob;
+        state.htmlSource = false;
+        state._htmlStack = [];
+        state._curHtmlPath = fileObj.relPath || '';
+        state._resolveAsset = fileObj.resolveAsset || null;
+        state.rawHtml = new TextDecoder('utf-8', { fatal: false }).decode(raw);
+        state.text = htmlToPlainText(state.rawHtml);
+        state.editableText = true;
+        await mountHtmlWebViewer(state, state.rawHtml, state._curHtmlPath);
+      } else if (ext === 'odt' && isZip) {
+        const parsed = await parseOdtDocumentOffline(raw);
+        if (DOCPV !== state || !d.isConnected) return;
+        state.text = parsed.text;
+        state.pages = parsed.pages;
+        state.isWord = false;
+        state.editableText = false;
+        updateDpvTopBar();
+        if (state.pages && state.pages.length && typeof pageCanvas === 'function') await mountPagesIntoDocStage(state);
+        else stage.innerHTML = `<div class="card2"><pre style="white-space:pre-wrap;font:13.5px/1.6 system-ui,sans-serif;margin:0">${esc(state.text)}</pre></div>`;
+      } else if (ext === 'odp' && isZip) {
+        const parsed = await parseOdpPresentationOffline(raw);
+        if (DOCPV !== state || !d.isConnected) return;
+        state.isPpt = true;
+        state.pages = parsed.pages;
+        state.notes = parsed.notes || [];
+        state.slideTexts = parsed.slideTexts || [];
+        state.titles = parsed.titles || [];
+        updateDpvTopBar();
+        if (state.pages && state.pages.length && typeof pageCanvas === 'function') await mountPagesIntoDocStage(state);
+        else stage.innerHTML = `<div class="card2"><pre style="white-space:pre-wrap">${esc((state.slideTexts || []).join('\n\n'))}</pre></div>`;
+      } else if (ext === 'epub' && isZip) {
+        const parsed = await parseEpubDocumentOffline(raw);
+        if (DOCPV !== state || !d.isConnected) return;
+        state.text = parsed.text;
+        state.pages = parsed.pages;
+        updateDpvTopBar();
+        if (state.pages && state.pages.length && typeof pageCanvas === 'function') await mountPagesIntoDocStage(state);
+        else stage.innerHTML = `<div class="card2"><pre style="white-space:pre-wrap;font:14px/1.6 Georgia,serif;margin:0">${esc(state.text)}</pre></div>`;
+      } else if (ext === 'cbz' && isZip) {
+        const parsed = await parseCbzArchiveOffline(raw);
+        if (DOCPV !== state || !d.isConnected) return;
+        state.pages = parsed.pages;
+        state.text = `${name} (${parsed.pages.length} image pages)`;
+        updateDpvTopBar();
+        await mountPagesIntoDocStage(state);
+      } else if (ext === 'xps' && isZip) {
+        const parsed = await parseXpsDocumentOffline(raw);
+        if (DOCPV !== state || !d.isConnected) return;
+        state.pages = parsed.pages;
+        state.text = parsed.text;
+        updateDpvTopBar();
+        await mountPagesIntoDocStage(state);
       } else {
         throw new Error(`Unsupported or unreadable .${ext} document format.`);
       }
@@ -2755,12 +2857,16 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
         const tabRec = typeof window.tbCur === 'function' ? window.tbCur() : null;
         window.__activeOfficeEditTabId = tabRec ? tabRec.id : null;
         await window.OFFICE_WORD_EDITOR.enter(DOCPV, {
+          initialPage: DOCPV.cur || 0,
           onExit: async () => {
             const editId = window.__activeOfficeEditTabId;
             window.__activeOfficeEditTabId = null;
             if (DOCPV) {
-              if (DOCPV._bmpCache) { DOCPV._bmpCache.clear(); }
-              updateDpvTopBar(); updateDpvBottomBar(); await mountPagesIntoDocStage(DOCPV);
+              if (DOCPV._lastEditSaved) {
+                DOCPV._lastEditSaved = false;
+                if (DOCPV._bmpCache) { DOCPV._bmpCache.clear(); }
+                updateDpvTopBar(); updateDpvBottomBar(); await mountPagesIntoDocStage(DOCPV);
+              }
               if (editId && window.TB && Array.isArray(TB.list)) {
                 const t = TB.list.find((x) => String(x.id) === String(editId));
                 if (t && DOCPV.raw) {
@@ -2851,7 +2957,13 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
         let bytes;
         const ed = document.getElementById('docpved');
         const txt = ed ? ed.value : DOCPV.text;
-        if (DOCPV.pages && DOCPV.pages.length && typeof pagesToPdf === 'function') {
+        if ((DOCPV.ext === 'html' || DOCPV.ext === 'htm') && typeof window.flowPdf === 'function') {
+          const d = await window.flowPdf(DOCPV.rawHtml || DOCPV.text || '', {
+            resolveAsset: DOCPV._resolveAsset || null,
+            curPath: DOCPV._curHtmlPath || ''
+          });
+          bytes = await d.save();
+        } else if (DOCPV.pages && DOCPV.pages.length && typeof pagesToPdf === 'function') {
           const pdfDoc = await pagesToPdf(DOCPV.pages);
           if (window.DOC_SELECT && DOCPV.highlights) {
             for (const [idxStr, list] of Object.entries(DOCPV.highlights)) {
@@ -2862,12 +2974,24 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
             }
           }
           bytes = await pdfDoc.save();
-        } else if (DOCPV.ext === 'xlsx' && typeof xlsxPages === 'function') {
-          let srcRaw = DOCPV.raw;
-          if (DOCPV._xlHighlightDirty && DOCPV._wbModel && window.OFFICE_EXCEL_EDITOR && OFFICE_EXCEL_EDITOR.serializeXlsxPackage) {
-            srcRaw = await OFFICE_EXCEL_EDITOR.serializeXlsxPackage(DOCPV._wbModel);
+        } else if ((DOCPV.ext === 'xlsx' || DOCPV.ext === 'ods' || DOCPV.ext === 'csv' || DOCPV.ext === 'xls') && typeof pagesToPdf === 'function') {
+          if (DOCPV.ext === 'xlsx' && typeof xlsxPages === 'function') {
+            let srcRaw = DOCPV.raw;
+            if (DOCPV._xlHighlightDirty && DOCPV._wbModel && window.OFFICE_EXCEL_EDITOR && OFFICE_EXCEL_EDITOR.serializeXlsxPackage) {
+              srcRaw = await OFFICE_EXCEL_EDITOR.serializeXlsxPackage(DOCPV._wbModel);
+            }
+            bytes = await (await pagesToPdf(await xlsxPages(srcRaw))).save();
+          } else if (DOCPV._wbModel && window.OFFICE_EXCEL_EDITOR && OFFICE_EXCEL_EDITOR.serializeXlsxPackage && typeof xlsxPages === 'function') {
+            const xlsxRaw = await OFFICE_EXCEL_EDITOR.serializeXlsxPackage(DOCPV._wbModel);
+            bytes = await (await pagesToPdf(await xlsxPages(xlsxRaw))).save();
+          } else if (DOCPV.ext === 'xls' && window.OFFICE_CFB && OFFICE_CFB.legacyXlsPages) {
+            bytes = await (await pagesToPdf(await OFFICE_CFB.legacyXlsPages(DOCPV.raw))).save();
+          } else if (DOCPV.workbook) {
+            bytes = await (await pagesToPdf(buildTableDocumentPages(DOCPV.workbook, DOCPV.ext === 'csv' ? 400 : 1200).pages)).save();
+          } else {
+            const rows = parseCsvRows(txt || '').slice(0, 2000);
+            bytes = await (await pagesToPdf(buildTableDocumentPages({ SheetNames: [DOCPV.name], Sheets: { [DOCPV.name]: rows } }, 400).pages)).save();
           }
-          bytes = await (await pagesToPdf(await xlsxPages(srcRaw))).save();
         } else {
           bytes = await buildPlainOrRtfPdfBytes(DOCPV.name, txt);
         }
@@ -2876,13 +3000,653 @@ html[data-theme="light"] .dpv-body,html[data-theme="light"] .dpv-sizer{backgroun
       } catch (err) {
         window.toast && toast(err.message || 'Conversion failed');
       }
+    } else if (k === 'htmldesk' && DOCPV && DOCPV.isHtml) {
+      DOCPV.htmlMode = 'desktop';
+      DOCPV.htmlSource = false;
+      await mountHtmlWebViewer(DOCPV, DOCPV.rawHtml, DOCPV._curHtmlPath || '');
+    } else if (k === 'htmlmob' && DOCPV && DOCPV.isHtml) {
+      DOCPV.htmlMode = 'mobile';
+      DOCPV.htmlSource = false;
+      await mountHtmlWebViewer(DOCPV, DOCPV.rawHtml, DOCPV._curHtmlPath || '');
+    } else if (k === 'htmlsrc' && DOCPV && DOCPV.isHtml) {
+      DOCPV.htmlSource = !DOCPV.htmlSource;
+      await mountHtmlWebViewer(DOCPV, DOCPV.rawHtml, DOCPV._curHtmlPath || '');
+    } else if (k === 'htmlback' && DOCPV && DOCPV.isHtml && DOCPV._htmlStack && DOCPV._htmlStack.length) {
+      const prev = DOCPV._htmlStack.pop();
+      DOCPV._curHtmlPath = prev.path;
+      DOCPV.rawHtml = prev.html;
+      DOCPV.text = htmlToPlainText(prev.html);
+      DOCPV.htmlSource = false;
+      await mountHtmlWebViewer(DOCPV, prev.html, prev.path);
     }
   });
+
+  function htmlToPlainText(rawHtml) {
+    try {
+      const d = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
+      d.querySelectorAll('script,style,noscript').forEach((n) => n.remove());
+      return (d.body && (d.body.innerText || d.body.textContent)) ? (d.body.innerText || d.body.textContent).replace(/\s+\n/g, '\n').trim() : '';
+    } catch { return ''; }
+  }
+
+  function resolveRelPath(curPath, ref) {
+    const cleanRef = String(ref || '').split('#')[0].split('?')[0].trim().replace(/\\/g, '/');
+    if (!cleanRef || /^(?:https?:|javascript:|mailto:|tel:|file:|vbscript:|\/\/)/i.test(cleanRef)) return null;
+    if (/^(?:data:|blob:)/i.test(cleanRef)) return { verbatim: cleanRef };
+    const cleanCur = String(curPath || '').replace(/\\/g, '/');
+    const baseParts = cleanCur.includes('/') ? cleanCur.split('/').slice(0, -1) : [];
+    const segs = cleanRef.startsWith('/') ? cleanRef.slice(1).split('/') : [...baseParts, ...cleanRef.split('/')];
+    const out = [];
+    for (const s of segs) {
+      if (!s || s === '.') continue;
+      if (s === '..') { if (!out.length) return null; out.pop(); }
+      else out.push(s);
+    }
+    return { rel: out.join('/') };
+  }
+
+  function mimeForRel(p) {
+    const ext = String(p || '').split('.').pop().toLowerCase();
+    return {
+      css: 'text/css', js: 'text/javascript', html: 'text/html', htm: 'text/html',
+      png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
+      gif: 'image/gif', bmp: 'image/bmp', svg: 'image/svg+xml',
+      ttf: 'font/ttf', otf: 'font/otf', woff: 'font/woff', woff2: 'font/woff2'
+    }[ext] || 'application/octet-stream';
+  }
+
+  function utf8ToBase64Safe(str) {
+    const u = new TextEncoder().encode(String(str || ''));
+    let bin = '';
+    for (let i = 0; i < u.length; i += 32768) bin += String.fromCharCode.apply(null, u.subarray(i, i + 32768));
+    return btoa(bin);
+  }
+
+  function bytesToDataUri(u8, mimeType) {
+    const b = u8 instanceof Uint8Array ? u8 : new Uint8Array(u8);
+    let bin = '';
+    for (let i = 0; i < b.length; i += 32768) bin += String.fromCharCode.apply(null, b.subarray(i, i + 32768));
+    return `data:${mimeType};base64,${btoa(bin)}`;
+  }
+
+  async function rewriteCssUrlsOffline(cssText, cssRelPath, resolveFn, depth = 0) {
+    if (!cssText || !resolveFn) return cssText || '';
+    let srcCss = cssText;
+    if (depth < 3) {
+      const impRe = /@import\s+(?:url\(\s*(["']?)([^)"']+)\1\s*\)|(["'])([^"']+)\3)\s*([^;]*);/gi;
+      const imps = [];
+      let mi;
+      while ((mi = impRe.exec(srcCss)) !== null) {
+        imps.push({ full: mi[0], ref: mi[2] || mi[4], media: (mi[5] || '').trim(), start: mi.index, end: impRe.lastIndex });
+      }
+      if (imps.length) {
+        let impOut = '', ip = 0;
+        for (const it of imps) {
+          impOut += srcCss.slice(ip, it.start);
+          ip = it.end;
+          const r = resolveRelPath(cssRelPath, it.ref);
+          if (r && r.rel) {
+            try {
+              const hit = await resolveFn(r.rel);
+              if (hit && (hit.text != null || hit.bytes)) {
+                const subRaw = hit.text != null ? hit.text : new TextDecoder('utf-8', { fatal: false }).decode(hit.bytes);
+                const subInlined = await rewriteCssUrlsOffline(subRaw, r.rel, resolveFn, depth + 1);
+                impOut += it.media ? `@media ${it.media}{\n${subInlined}\n}` : subInlined;
+                continue;
+              }
+            } catch { }
+          }
+          impOut += '';
+        }
+        impOut += srcCss.slice(ip);
+        srcCss = impOut;
+      }
+    }
+    const re = /url\(\s*(["']?)([^)"']+)\1\s*\)/gi;
+    const matches = [];
+    let m;
+    while ((m = re.exec(srcCss)) !== null) {
+      matches.push({ full: m[0], ref: m[2], start: m.index, end: re.lastIndex });
+    }
+    if (!matches.length) return srcCss;
+    let out = '';
+    let pos = 0;
+    for (const item of matches) {
+      out += srcCss.slice(pos, item.start);
+      pos = item.end;
+      const r = resolveRelPath(cssRelPath, item.ref);
+      if (r && r.verbatim) out += `url("${r.verbatim}")`;
+      else if (r && r.rel) {
+        try {
+          const hit = await resolveFn(r.rel);
+          if (hit && hit.bytes) {
+            const mt = hit.mime || mimeForRel(r.rel);
+            out += `url("${bytesToDataUri(hit.bytes, mt)}")`;
+            continue;
+          }
+        } catch { }
+        out += 'url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")';
+      } else {
+        out += 'none';
+      }
+    }
+    out += srcCss.slice(pos);
+    return out;
+  }
+
+  function parseHtmlViewportMeta(doc) {
+    const out = { width: null, initialScale: null };
+    try {
+      const m = doc.querySelector('meta[name="viewport"]');
+      if (!m) return out;
+      const content = String(m.getAttribute('content') || '');
+      for (const part of content.split(',')) {
+        const kv = part.split('=');
+        if (kv.length < 2) continue;
+        const k = kv[0].trim().toLowerCase();
+        const v = kv[1].trim().toLowerCase();
+        if (k === 'width') {
+          if (v === 'device-width') out.width = 'device-width';
+          else {
+            const n = parseFloat(v);
+            if (isFinite(n) && n >= 200 && n <= 3840) out.width = Math.round(n);
+          }
+        } else if (k === 'initial-scale') {
+          const s = parseFloat(v);
+          if (isFinite(s) && s >= 0.1 && s <= 5) out.initialScale = s;
+        }
+      }
+    } catch { }
+    return out;
+  }
+
+  async function bundleHtmlForRender(rawHtml, opts = {}) {
+    const curPath = opts.curPath || '';
+    const resolveFn = opts.resolveAsset || null;
+    const d = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
+    const vpMeta = parseHtmlViewportMeta(d);
+    // Block unsafe tags / external origins while keeping CSS, SVG, forms, local resources
+    d.querySelectorAll('base,meta[http-equiv="Content-Security-Policy"],meta[http-equiv="refresh"],object,embed').forEach((n) => n.remove());
+
+    if (resolveFn) {
+      const links = Array.from(d.querySelectorAll('link[rel~="stylesheet"][href]'));
+      for (const lk of links) {
+        const resP = resolveRelPath(curPath, lk.getAttribute('href'));
+        if (resP && resP.rel) {
+          try {
+            const hit = await resolveFn(resP.rel);
+            if (hit && (hit.text != null || hit.bytes)) {
+              const rawCss = hit.text != null ? hit.text : new TextDecoder('utf-8', { fatal: false }).decode(hit.bytes);
+              const inlinedCss = await rewriteCssUrlsOffline(rawCss, resP.rel, resolveFn);
+              const st = d.createElement('style');
+              const mediaAttr = lk.getAttribute('media');
+              if (mediaAttr) st.setAttribute('media', mediaAttr);
+              st.textContent = inlinedCss;
+              lk.replaceWith(st);
+              continue;
+            }
+          } catch { }
+        }
+        lk.remove();
+      }
+      for (const ic of Array.from(d.querySelectorAll('link[rel~="icon"][href]'))) {
+        const resP = resolveRelPath(curPath, ic.getAttribute('href'));
+        if (resP && resP.rel) {
+          try {
+            const hit = await resolveFn(resP.rel);
+            if (hit && hit.bytes) {
+              ic.setAttribute('href', bytesToDataUri(hit.bytes, hit.mime || mimeForRel(resP.rel)));
+              continue;
+            }
+          } catch { }
+        }
+        ic.remove();
+      }
+      for (const stEl of Array.from(d.querySelectorAll('style'))) {
+        stEl.textContent = await rewriteCssUrlsOffline(stEl.textContent || '', curPath, resolveFn);
+      }
+      for (const el of Array.from(d.querySelectorAll('[style]'))) {
+        const sv = el.getAttribute('style') || '';
+        if (/url\(/i.test(sv)) el.setAttribute('style', await rewriteCssUrlsOffline(sv, curPath, resolveFn));
+      }
+      for (const im of Array.from(d.querySelectorAll('img[src],source[src],image[href],image[xlink\\:href],use[href],use[xlink\\:href]'))) {
+        const attrName = im.hasAttribute('src') ? 'src' : (im.hasAttribute('href') ? 'href' : 'xlink:href');
+        const rawVal = im.getAttribute(attrName) || '';
+        if (rawVal.startsWith('#')) continue;
+        const resP = resolveRelPath(curPath, rawVal);
+        if (resP && resP.verbatim) continue;
+        if (resP && resP.rel) {
+          try {
+            const hit = await resolveFn(resP.rel);
+            if (hit && hit.bytes) {
+              im.setAttribute(attrName, bytesToDataUri(hit.bytes, hit.mime || mimeForRel(resP.rel)));
+              continue;
+            }
+          } catch { }
+        }
+        if (attrName === 'src') {
+          im.setAttribute('data-missing-src', rawVal);
+          im.removeAttribute('src');
+        }
+      }
+      for (const elSet of Array.from(d.querySelectorAll('img[srcset],source[srcset]'))) {
+        const parts = String(elSet.getAttribute('srcset') || '').split(',');
+        const rebuilt = [];
+        for (const pt of parts) {
+          const segs = pt.trim().split(/\s+/);
+          if (!segs[0]) continue;
+          const resP = resolveRelPath(curPath, segs[0]);
+          if (resP && resP.verbatim) { rebuilt.push(pt.trim()); continue; }
+          if (resP && resP.rel) {
+            try {
+              const hit = await resolveFn(resP.rel);
+              if (hit && hit.bytes) {
+                rebuilt.push([bytesToDataUri(hit.bytes, hit.mime || mimeForRel(resP.rel)), ...segs.slice(1)].join(' '));
+              }
+            } catch { }
+          }
+        }
+        if (rebuilt.length) elSet.setAttribute('srcset', rebuilt.join(', '));
+        else elSet.removeAttribute('srcset');
+      }
+      for (const vd of Array.from(d.querySelectorAll('video[poster]'))) {
+        const resP = resolveRelPath(curPath, vd.getAttribute('poster'));
+        if (resP && resP.rel) {
+          try {
+            const hit = await resolveFn(resP.rel);
+            if (hit && hit.bytes) {
+              vd.setAttribute('poster', bytesToDataUri(hit.bytes, hit.mime || mimeForRel(resP.rel)));
+              continue;
+            }
+          } catch { }
+        }
+        vd.removeAttribute('poster');
+      }
+    }
+
+    const scripts = Array.from(d.querySelectorAll('script'));
+    for (const sc of scripts) {
+      const srcAttr = sc.getAttribute('src');
+      let jsCode = sc.textContent || '';
+      if (srcAttr) {
+        const resP = resolveRelPath(curPath, srcAttr);
+        if (resP && resP.rel && resolveFn) {
+          try {
+            const hit = await resolveFn(resP.rel);
+            if (hit) jsCode = hit.text != null ? hit.text : new TextDecoder('utf-8', { fatal: false }).decode(hit.bytes);
+          } catch { jsCode = ''; }
+        } else {
+          jsCode = '';
+        }
+      }
+      sc.removeAttribute('src');
+      if (jsCode.trim()) {
+        sc.setAttribute('src', 'data:text/javascript;base64,' + utf8ToBase64Safe(jsCode));
+        sc.textContent = '';
+      } else {
+        sc.remove();
+      }
+    }
+
+    if (opts.interactive) {
+      const navHook = `(() => {
+        const sendH = () => {
+          try { parent.postMessage({ type: 'pp-html-meta', h: Math.max(document.documentElement.scrollHeight || 0, document.body ? document.body.scrollHeight : 0), title: document.title || '' }, '*'); } catch {}
+        };
+        document.addEventListener('click', (e) => {
+          const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+          if (!a) return;
+          const href = a.getAttribute('href') || '';
+          if (!href) return;
+          if (href.startsWith('#')) {
+            const id = href.slice(1);
+            const target = id ? (document.getElementById(id) || document.querySelector('[name="' + CSS.escape(id) + '"]')) : document.documentElement;
+            if (target && typeof target.scrollIntoView === 'function') {
+              e.preventDefault();
+              target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+            return;
+          }
+          e.preventDefault();
+          try { parent.postMessage({ type: 'pp-html-nav', href }, '*'); } catch {}
+        });
+        window.addEventListener('load', sendH);
+        setTimeout(sendH, 80); setTimeout(sendH, 300);
+      })();`;
+      const hookTag = d.createElement('script');
+      hookTag.setAttribute('src', 'data:text/javascript;base64,' + utf8ToBase64Safe(navHook));
+      (d.body || d.documentElement).appendChild(hookTag);
+    }
+    const html = '<!doctype html>' + d.documentElement.outerHTML;
+    if (opts.returnMeta) return { html, viewportMeta: vpMeta };
+    return html;
+  }
+
+  function computeHtmlFrameMetrics(state, bodyEl) {
+    const docpv = document.getElementById('docpv');
+    const dpvTop = document.getElementById('dpv-top');
+    const tabBar = document.getElementById('vtabs-ws');
+    const pillBar = document.getElementById('dpv-pill');
+    const bodyRect = bodyEl ? bodyEl.getBoundingClientRect() : { top: 0, width: window.innerWidth || 390, height: window.innerHeight || 640 };
+    const barsHid = !!(docpv && docpv.classList.contains('bars-hid'));
+    let topEdge = 0;
+    if (!barsHid) {
+      if (dpvTop) topEdge = Math.max(topEdge, dpvTop.getBoundingClientRect().bottom - bodyRect.top);
+      if (tabBar && getComputedStyle(tabBar).display !== 'none') {
+        topEdge = Math.max(topEdge, tabBar.getBoundingClientRect().bottom - bodyRect.top);
+      }
+    }
+    let botEdge = 0;
+    if (!barsHid && pillBar && getComputedStyle(pillBar).display !== 'none') {
+      const pr = pillBar.getBoundingClientRect();
+      if (pr.height > 0 && pr.top < bodyRect.bottom) {
+        botEdge = Math.max(0, bodyRect.bottom - pr.top + 8);
+      }
+    }
+    const bodyW = Math.max(280, Math.floor(bodyEl.clientWidth || bodyRect.width || window.innerWidth || 390));
+    const bodyH = Math.max(360, Math.floor(bodyEl.clientHeight || bodyRect.height || window.innerHeight || 640));
+    const isMob = state.htmlMode === 'mobile';
+    const metaW = state._htmlVpMeta && typeof state._htmlVpMeta.width === 'number' ? state._htmlVpMeta.width : null;
+    const padX = isMob ? 0 : (bodyW >= 1024 ? 0 : 12);
+    const padTop = Math.max(0, Math.round(topEdge));
+    const padBot = Math.max(0, Math.round(botEdge));
+    const availW = Math.max(260, bodyW - padX * 2);
+    const availH = Math.max(300, bodyH - padTop - padBot);
+
+    const frameW = isMob ? (metaW ? Math.max(320, metaW) : availW) : Math.max(1024, availW);
+    const scale = Math.min(1, availW / frameW);
+    const visW = Math.round(frameW * scale);
+    // Keep genuine viewport height so 100vh hero sections and position:fixed elements behave like Chrome
+    const frameH = isMob
+      ? Math.max(320, Math.round(availH / Math.max(0.1, scale)))
+      : (availW >= frameW ? availH : Math.max(580, Math.min(820, Math.round(availH / Math.max(0.1, scale)))));
+    const visH = Math.round(frameH * scale);
+    return { bodyW, bodyH, padTop, padBot, availW, availH, frameW, frameH, scale, visW, visH, isMob };
+  }
+
+  function syncHtmlViewerGeometry(state) {
+    if (!state || !state.isHtml || state.htmlSource) return;
+    const docpv = document.getElementById('docpv');
+    const bodyEl = document.getElementById('dpv-body');
+    const stageEl = document.getElementById('dpv-stage');
+    const shell = document.getElementById('dpv-html-shell');
+    const fr = document.getElementById('dpv-html-frame');
+    if (!docpv || !bodyEl || !stageEl || !shell || !fr || DOCPV !== state) return;
+    const m = computeHtmlFrameMetrics(state, bodyEl);
+    state._htmlFrameW = m.frameW;
+    docpv.classList.add('html-view');
+    stageEl.style.paddingTop = m.padTop + 'px';
+    stageEl.style.paddingBottom = m.padBot + 'px';
+    stageEl.style.alignItems = m.isMob ? 'stretch' : 'center';
+    shell.className = 'dpv-html-shell' + (m.isMob ? ' mob' : ' desk');
+    shell.style.width = m.visW + 'px';
+    shell.style.height = m.visH + 'px';
+    shell.style.marginTop = m.padTop + 'px';
+    shell.style.marginBottom = m.padBot + 'px';
+    fr.style.width = m.frameW + 'px';
+    fr.style.height = m.frameH + 'px';
+    fr.style.transform = m.scale < 0.999 ? `scale(${m.scale.toFixed(4)})` : 'none';
+    const subEl = document.getElementById('dpv-sub');
+    if (subEl) {
+      subEl.textContent = `HTML · ${m.isMob ? `Mobile ${m.frameW}px` : `Desktop ${m.frameW}px`}${state._curHtmlPath ? ' · ' + state._curHtmlPath : ''}`;
+    }
+  }
+
+  async function mountHtmlWebViewer(state, rawHtml, relPath) {
+    const docpv = document.getElementById('docpv');
+    const bodyEl = document.getElementById('dpv-body');
+    const stageEl = document.getElementById('dpv-stage');
+    if (!bodyEl || !stageEl || DOCPV !== state) return;
+    if (state._htmlMsgFn) { window.removeEventListener('message', state._htmlMsgFn); state._htmlMsgFn = null; }
+    updateDpvTopBar();
+    updateDpvBottomBar();
+    if (state.htmlSource) {
+      if (docpv) docpv.classList.remove('html-view');
+      stageEl.style.paddingTop = '';
+      stageEl.style.paddingBottom = '';
+      stageEl.style.alignItems = '';
+      stageEl.innerHTML = `<div class="card2" style="max-width:860px;margin:12px auto;padding:12px"><pre id="docpvbody" style="white-space:pre-wrap;word-break:break-word;font:12.5px/1.55 monospace;margin:0;color:var(--fg,#e2e8f0)">${esc(rawHtml)}</pre></div>`;
+      return;
+    }
+    const res = await bundleHtmlForRender(rawHtml, {
+      resolveAsset: state._resolveAsset || null,
+      curPath: relPath || '',
+      interactive: true,
+      returnMeta: true
+    });
+    const bundled = res.html;
+    state._htmlVpMeta = res.viewportMeta || null;
+    if (DOCPV !== state || !bodyEl.isConnected) return;
+    if (docpv) docpv.classList.add('html-view');
+    const m = computeHtmlFrameMetrics(state, bodyEl);
+    state._htmlFrameW = m.frameW;
+    updateDpvTopBar();
+    stageEl.style.paddingTop = m.padTop + 'px';
+    stageEl.style.paddingBottom = m.padBot + 'px';
+    stageEl.style.alignItems = m.isMob ? 'stretch' : 'center';
+    stageEl.innerHTML = `
+      <div id="dpv-html-shell" class="dpv-html-shell ${m.isMob ? 'mob' : 'desk'}" style="width:${m.visW}px;height:${m.visH}px;margin-top:${m.padTop}px;margin-bottom:${m.padBot}px">
+        <iframe id="dpv-html-frame" sandbox="allow-scripts allow-forms" scrolling="yes"
+          style="display:block;border:0;width:${m.frameW}px;height:${m.frameH}px;transform-origin:0 0;transform:${m.scale < 0.999 ? 'scale(' + m.scale.toFixed(4) + ')' : 'none'};background:#fff"></iframe>
+      </div>`;
+    const fr = document.getElementById('dpv-html-frame');
+    if (!fr) return;
+    const onMsg = async (ev) => {
+      if (DOCPV !== state || !fr.isConnected || ev.source !== fr.contentWindow || !ev.data) return;
+      if (ev.data.type === 'pp-html-meta') {
+        if (ev.data.title) state._htmlDocTitle = String(ev.data.title);
+      } else if (ev.data.type === 'pp-html-nav' && ev.data.href && state._resolveAsset) {
+        const resP = resolveRelPath(state._curHtmlPath || '', ev.data.href);
+        if (resP && resP.rel) {
+          try {
+            const hit = await state._resolveAsset(resP.rel);
+            if (hit && (hit.text != null || hit.bytes)) {
+              state._htmlStack = state._htmlStack || [];
+              state._htmlStack.push({ path: state._curHtmlPath || '', html: state.rawHtml });
+              state._curHtmlPath = resP.rel;
+              state.rawHtml = hit.text != null ? hit.text : new TextDecoder('utf-8', { fatal: false }).decode(hit.bytes);
+              state.text = htmlToPlainText(state.rawHtml);
+              await mountHtmlWebViewer(state, state.rawHtml, resP.rel);
+              return;
+            }
+          } catch { }
+        }
+        window.toast && toast('Linked local page not bundled: ' + ev.data.href);
+      }
+    };
+    state._htmlMsgFn = onMsg;
+    window.addEventListener('message', onMsg);
+    fr.srcdoc = bundled;
+  }
+
+  async function parseOdtDocumentOffline(raw) {
+    await window.lib('zip');
+    const z = await JSZip.loadAsync(raw);
+    const cXml = await z.file('content.xml')?.async('string');
+    if (!cXml) throw new Error('Invalid ODT document');
+    const doc = new DOMParser().parseFromString(cXml, 'application/xml');
+    const textRoot = doc.getElementsByTagNameNS('*', 'text')[0] || doc.documentElement;
+    const blocks = [];
+    const collectText = (el) => (el.textContent || '').replace(/\s+/g, ' ').trim();
+    const walkOdt = (node) => {
+      for (const ch of node.children || []) {
+        const ln = ch.localName;
+        if (ln === 'h') {
+          const t = collectText(ch);
+          if (t) blocks.push({ h: +(ch.getAttribute('text:outline-level') || 1), text: t });
+        } else if (ln === 'p') {
+          const t = collectText(ch);
+          if (t) blocks.push({ p: t });
+        } else if (ln === 'table') {
+          const tRows = [];
+          for (const tr of ch.children || []) {
+            if (tr.localName !== 'table-row') continue;
+            const rVals = [];
+            for (const tc of tr.children || []) {
+              if (tc.localName === 'table-cell') rVals.push(collectText(tc));
+            }
+            if (rVals.length) tRows.push(rVals);
+          }
+          if (tRows.length) blocks.push({ rows: tRows });
+        } else if (ln === 'list') {
+          for (const li of ch.children || []) {
+            const t = collectText(li);
+            if (t) blocks.push({ p: '• ' + t });
+          }
+        } else {
+          walkOdt(ch);
+        }
+      }
+    };
+    walkOdt(textRoot);
+    const plainLines = [];
+    for (const b of blocks) {
+      if (b.h) plainLines.push(b.text);
+      else if (b.p) plainLines.push(b.p);
+      else if (b.rows) b.rows.forEach((r) => plainLines.push(r.join(' | ')));
+    }
+    const text = plainLines.join('\n') || '(Empty ODT document)';
+    const pages = typeof buildTextDocumentPages === 'function' ? buildTextDocumentPages(text, 'md') : [];
+    return { text, pages };
+  }
+
+  async function parseOdpPresentationOffline(raw) {
+    await window.lib('zip');
+    const z = await JSZip.loadAsync(raw);
+    const cXml = await z.file('content.xml')?.async('string');
+    if (!cXml) throw new Error('Invalid ODP presentation');
+    const doc = new DOMParser().parseFromString(cXml, 'application/xml');
+    const slides = Array.from(doc.getElementsByTagNameNS('*', 'page')).filter((el) => el.localName === 'page');
+    const pages = [], slideTexts = [], titles = [];
+    const W = 720, H = 405;
+    const cmToPt = (s) => (parseFloat(String(s || '0')) || 0) * (String(s || '').includes('in') ? 72 : 28.3465);
+    for (let si = 0; si < slides.length; si++) {
+      const pg = { w: W, h: H, bg: '#ffffff', backs: [], ops: [], img: false };
+      const lines = [];
+      for (const fr of Array.from(slides[si].getElementsByTagNameNS('*', 'frame'))) {
+        const fx = cmToPt(fr.getAttribute('svg:x') || fr.getAttribute('x') || '1cm');
+        let fy = cmToPt(fr.getAttribute('svg:y') || fr.getAttribute('y') || '1cm') + 18;
+        const fw = Math.max(80, cmToPt(fr.getAttribute('svg:width') || fr.getAttribute('width') || '18cm'));
+        const imEl = fr.getElementsByTagNameNS('*', 'image')[0];
+        const href = imEl && (imEl.getAttribute('xlink:href') || imEl.getAttribute('href'));
+        if (href && z.file(href) && typeof createImageBitmap === 'function') {
+          try {
+            const bytes = await z.file(href).async('uint8array');
+            const bm = await createImageBitmap(new Blob([bytes], { type: mimeForRel(href) }));
+            const fh = Math.max(40, cmToPt(fr.getAttribute('svg:height') || '6cm'));
+            pg.ops.push({ t: 'im', bm, src: { bytes, ext: href.split('.').pop() }, x: fx, y: fy - 18, w: fw, h: fh });
+            pg.img = true;
+          } catch { }
+        }
+        const ps = Array.from(fr.getElementsByTagNameNS('*', 'p'));
+        const sz = si === 0 || fy < 90 ? 20 : 13;
+        const font = `${si === 0 || fy < 90 ? '700 ' : ''}${sz}px Carlito,Calibri,Arial,sans-serif`;
+        for (const p of ps) {
+          const t = (p.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!t) continue;
+          lines.push(t);
+          pg.ops.push({ t: 'tx', x: Math.min(W - 40, Math.max(24, fx)), y: Math.min(H - 20, fy), s: t, font, color: '#0f172a', sz, w: fw });
+          fy += sz * 1.35;
+        }
+      }
+      pages.push(pg);
+      slideTexts.push(lines.join('\n'));
+      titles.push((lines[0] || `Slide ${si + 1}`).slice(0, 70));
+    }
+    return { pages, notes: [], slideTexts, titles };
+  }
+
+  async function parseEpubDocumentOffline(raw) {
+    await window.lib('zip');
+    const z = await JSZip.loadAsync(raw);
+    const cont = await z.file('META-INF/container.xml')?.async('string');
+    let opfPath = '';
+    if (cont) {
+      const cd = new DOMParser().parseFromString(cont, 'application/xml');
+      const rf = cd.getElementsByTagNameNS('*', 'rootfile')[0];
+      opfPath = rf ? (rf.getAttribute('full-path') || '') : '';
+    }
+    if (!opfPath) opfPath = Object.keys(z.files).find((k) => /\.opf$/i.test(k)) || '';
+    const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1) : '';
+    const chapterTexts = [];
+    if (opfPath && z.file(opfPath)) {
+      const opfDoc = new DOMParser().parseFromString(await z.file(opfPath).async('string'), 'application/xml');
+      const items = {};
+      for (const it of Array.from(opfDoc.getElementsByTagNameNS('*', 'item'))) {
+        items[it.getAttribute('id')] = it.getAttribute('href');
+      }
+      const spineRefs = Array.from(opfDoc.getElementsByTagNameNS('*', 'itemref')).map((r) => items[r.getAttribute('idref')]).filter(Boolean);
+      for (const href of spineRefs) {
+        const zp = (opfDir + href).replace(/^\//, '');
+        const f = z.file(zp) || z.file(decodeURIComponent(zp));
+        if (!f) continue;
+        const xh = await f.async('string');
+        const txt = htmlToPlainText(xh);
+        if (txt) chapterTexts.push(txt);
+      }
+    }
+    const text = chapterTexts.join('\n\n---\n\n') || '(Empty EPUB)';
+    const pages = typeof buildTextDocumentPages === 'function' ? buildTextDocumentPages(text, 'md') : [];
+    return { text, pages };
+  }
+
+  async function parseCbzArchiveOffline(raw) {
+    await window.lib('zip');
+    const z = await JSZip.loadAsync(raw);
+    const names = Object.keys(z.files)
+      .filter((k) => !z.files[k].dir && /\.(png|jpe?g|webp|gif|bmp)$/i.test(k))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+    if (!names.length) throw new Error('No images found inside CBZ');
+    const pages = [];
+    for (const nm of names) {
+      const bytes = await z.file(nm).async('uint8array');
+      const bm = await createImageBitmap(new Blob([bytes], { type: mimeForRel(nm) }));
+      const pw = 595.28;
+      const sc = pw / Math.max(1, bm.width);
+      const ph = Math.max(120, Math.round(bm.height * sc));
+      pages.push({ w: pw, h: ph, bg: '#ffffff', backs: [], ops: [{ t: 'im', bm, src: { bytes, ext: nm.split('.').pop() }, x: 0, y: 0, w: pw, h: ph }], img: true });
+    }
+    return { pages };
+  }
+
+  async function parseXpsDocumentOffline(raw) {
+    await window.lib('zip');
+    const z = await JSZip.loadAsync(raw);
+    const pagePaths = Object.keys(z.files)
+      .filter((k) => /\.fpage$/i.test(k))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    if (!pagePaths.length) throw new Error('No .fpage fixed pages inside XPS');
+    const pages = [], texts = [];
+    for (const pp of pagePaths) {
+      const xDoc = new DOMParser().parseFromString(await z.file(pp).async('string'), 'application/xml');
+      const root = xDoc.documentElement;
+      const pw = Math.max(200, (+(root.getAttribute('Width') || 793)) * 0.75);
+      const ph = Math.max(200, (+(root.getAttribute('Height') || 1122)) * 0.75);
+      const pg = { w: pw, h: ph, bg: '#ffffff', backs: [], ops: [], img: false };
+      const pgLines = [];
+      for (const gl of Array.from(root.getElementsByTagNameNS('*', 'Glyphs'))) {
+        const s = gl.getAttribute('UnicodeString') || '';
+        if (!s.trim()) continue;
+        pgLines.push(s);
+        const x = (+(gl.getAttribute('OriginX') || 48)) * 0.75;
+        const y = (+(gl.getAttribute('OriginY') || 48)) * 0.75;
+        const sz = Math.max(6, (+(gl.getAttribute('FontRenderingEmSize') || 14)) * 0.75);
+        const fillRaw = gl.getAttribute('Fill') || '#111111';
+        const color = /^#([0-9a-f]{6})$/i.test(fillRaw) ? fillRaw : (/^#[0-9a-f]{8}$/i.test(fillRaw) ? '#' + fillRaw.slice(3) : '#111111');
+        pg.ops.push({ t: 'tx', x, y, s, font: `${sz}px Carlito,Calibri,Arial,sans-serif`, color, sz, w: s.length * sz * 0.55 });
+      }
+      pages.push(pg);
+      texts.push(pgLines.join('\n'));
+    }
+    return { pages, text: texts.join('\n\n') };
+  }
 
   window.SVG_ENGINE = {
     parseSvgRoot,
     svgToVectorPdfBytes,
     openSvgViewer,
+    parseOdsSheetsOffline,
+    bundleHtmlForRender,
     parseRtfToText,
     parseCsvRows,
     buildTableDocumentPages,

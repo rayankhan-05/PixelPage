@@ -17,7 +17,10 @@
 (function () {
   'use strict';
 
-  const xmlEsc = (s) => String(s == null ? '' : s)
+  const cleanXmlText = (s) => String(s == null ? '' : s)
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '');
+
+  const xmlEsc = (s) => cleanXmlText(s)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -324,6 +327,20 @@
     const vp = page.getViewport({ scale: 1 });
     const pw = vp.width || 595;
     const ph = vp.height || 842;
+    const vpT = (vp && Array.isArray(vp.transform) && vp.transform.length === 6) ? vp.transform : [1, 0, 0, -1, 0, ph];
+    const hasNonIdentityVp = ((page.rotate || 0) % 360 !== 0) || Math.abs(vpT[0] - 1) > 1e-3 || Math.abs(vpT[1]) > 1e-3 || Math.abs(vpT[2]) > 1e-3 || Math.abs(vpT[3] + 1) > 1e-3 || Math.abs(vpT[4]) > 1e-2 || Math.abs(vpT[5] - ph) > 1e-2;
+    const toVisPt = (px, py) => [
+      vpT[0] * px + vpT[2] * py + vpT[4],
+      ph - (vpT[1] * px + vpT[3] * py + vpT[5])
+    ];
+    const mulMat = (m1, m2) => [
+      m1[0] * m2[0] + m1[2] * m2[1],
+      m1[1] * m2[0] + m1[3] * m2[1],
+      m1[0] * m2[2] + m1[2] * m2[3],
+      m1[1] * m2[2] + m1[3] * m2[3],
+      m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+      m1[1] * m2[4] + m1[3] * m2[5] + m1[5]
+    ];
 
     const opOpts = {
       skipImages: !!opts.skipImages,
@@ -339,18 +356,37 @@
         : Promise.resolve(null)
     ]);
 
-    const rawItems = (tc.items || []).filter((it) => it.str && it.str.trim());
+    const rawItems = (tc.items || []).filter((it) => it.str && cleanXmlText(it.str).trim());
     const styles = tc.styles || {};
     const ops = opsRaw || {
       textEvents: [], hLines: [], vLines: [], diagLines: [], fillRects: [], images: [],
       shadingCount: 0, formCount: 0, alphaCount: 0, curveCount: 0, diagCount: 0, dashCount: 0
     };
+    if (hasNonIdentityVp && opsRaw) {
+      const nextH = [], nextV = [];
+      for (const l of ops.hLines || []) {
+        const [x0, y0] = toVisPt(l.x0, l.y), [x1, y1] = toVisPt(l.x1, l.y);
+        if (Math.abs(y1 - y0) <= 2) nextH.push({ ...l, x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: (y0 + y1) * 0.5 });
+        else if (Math.abs(x1 - x0) <= 2) nextV.push({ ...l, x: (x0 + x1) * 0.5, y0: Math.min(y0, y1), y1: Math.max(y0, y1) });
+      }
+      for (const l of ops.vLines || []) {
+        const [x0, y0] = toVisPt(l.x, l.y0), [x1, y1] = toVisPt(l.x, l.y1);
+        if (Math.abs(x1 - x0) <= 2) nextV.push({ ...l, x: (x0 + x1) * 0.5, y0: Math.min(y0, y1), y1: Math.max(y0, y1) });
+        else if (Math.abs(y1 - y0) <= 2) nextH.push({ ...l, x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: (y0 + y1) * 0.5 });
+      }
+      ops.hLines = nextH;
+      ops.vLines = nextV;
+      ops.fillRects = (ops.fillRects || []).map((r) => {
+        const [x1, y1] = toVisPt(r.x, r.y), [x2, y2] = toVisPt(r.x + r.w, r.y + r.h);
+        return { ...r, x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
+      });
+    }
 
     let isScanned = false;
     let items = [];
     let scanSnapshot = null;
 
-    if (rawItems.length >= 3) {
+    if (rawItems.length > 0) {
       const fKeys = Object.keys(styles);
       if (fKeys.length && page.commonObjs) {
         const waits = fKeys
@@ -367,7 +403,12 @@
       const hiddenList = [];
 
       for (const it of rawItems) {
+        const cleanStr = cleanXmlText(it.str);
+        if (!cleanStr.trim()) continue;
         const tr = it.transform || [11, 0, 0, 11, 0, 0];
+        const tx = hasNonIdentityVp ? mulMat(vpT, tr) : [tr[0], -tr[1], tr[2], -tr[3], tr[4], ph - tr[5]];
+        const visX = hasNonIdentityVp ? tx[4] : tr[4];
+        const visY = hasNonIdentityVp ? (ph - tx[5]) : tr[5];
         let meta = metaCache.get(it.fontName);
         if (!meta) {
           const baseMeta = resolveItemMeta(page, styles, it);
@@ -392,10 +433,10 @@
           }
         }
         const entry = {
-          str: it.str,
-          x: tr[4],
-          y: tr[5],
-          w: Math.max(1, it.width || (it.str.length * sz * 0.5)),
+          str: cleanStr,
+          x: visX,
+          y: visY,
+          w: Math.max(1, it.width || (cleanStr.length * sz * 0.5)),
           sz,
           fontFamily: meta.fontFamily,
           bold,
@@ -407,14 +448,14 @@
           color: hiddenOcr ? '#111111' : color,
           transform: tr,
           width: Math.max(1, it.width || 1),
-          angleDeg: +(Math.atan2(tr[1], tr[0]) * 180 / Math.PI).toFixed(1),
+          angleDeg: hasNonIdentityVp ? +(Math.atan2(-tx[1], tx[0]) * 180 / Math.PI).toFixed(1) : +(Math.atan2(tr[1], tr[0]) * 180 / Math.PI).toFixed(1),
           isOcr: hiddenOcr
         };
         if (hiddenOcr) hiddenList.push(entry);
         else visibleList.push(entry);
       }
 
-      if (visibleList.length >= 3 || hiddenList.length < 3) {
+      if (visibleList.length > 0 || hiddenList.length < 3) {
         items = visibleList;
       } else {
         // Document contains solely a hidden 3-Tr OCR layer (searchable scan PDF): preserve editable OCR text!
@@ -423,8 +464,11 @@
       }
     }
 
-    if (items.length < 3 && window.PDF_STRUCT && typeof PDF_STRUCT.runOcrWithPool === 'function') {
+    const needOcrFallback = items.length === 0 || (items.length < 3 && ops.images && ops.images.length > 0);
+    const preOcrItems = items.slice();
+    if (needOcrFallback && window.PDF_STRUCT && typeof PDF_STRUCT.runOcrWithPool === 'function') {
       isScanned = true;
+      const ocrItems = [];
       const sc = Math.min(2.0, 1650 / Math.max(1, pw, ph));
       const ovp = page.getViewport({ scale: sc });
       const cv = opts.scratchCanvas || document.createElement('canvas');
@@ -470,8 +514,8 @@
               const fg = (PDF_STRUCT.sampleCanvasTextColor)
                 ? PDF_STRUCT.sampleCanvasTextColor(cx, ph, x0, yBotPt, cwPt, hPt, sc)
                 : '#111111';
-              items.push({
-                str: txt, x: x0, y: yBotPt, w: cwPt, sz: hPt, fontFamily: 'Arial',
+              ocrItems.push({
+                str: cleanXmlText(txt), x: x0, y: yBotPt, w: cwPt, sz: hPt, fontFamily: 'Arial',
                 bold: !!(w0.is_bold || hPt >= 15), italic: !!w0.is_italic, underline: false, strikethrough: false,
                 highlight: null, letterSpacing: 0, color: fg, transform: [hPt, 0, 0, hPt, x0, yBotPt],
                 width: cwPt, angleDeg: 0, isOcr: true
@@ -485,14 +529,18 @@
             const fg = (PDF_STRUCT.sampleCanvasTextColor)
               ? PDF_STRUCT.sampleCanvasTextColor(cx, ph, x0, yBotPt, Math.max(4, x1 - x0), hPt, sc)
               : '#111111';
-            items.push({
-              str: ln.text.trim().replace(/\s+/g, ' '), x: x0, y: yBotPt, w: Math.max(4, x1 - x0), sz: hPt,
+            ocrItems.push({
+              str: cleanXmlText(ln.text.trim().replace(/\s+/g, ' ')), x: x0, y: yBotPt, w: Math.max(4, x1 - x0), sz: hPt,
               fontFamily: 'Arial', bold: !!(w0.is_bold || hPt >= 15), italic: !!w0.is_italic,
               underline: false, strikethrough: false, highlight: null, letterSpacing: 0, color: fg,
               transform: [hPt, 0, 0, hPt, x0, yBotPt], width: Math.max(4, x1 - x0), angleDeg: 0, isOcr: true
             });
           }
         }
+        const preChars = preOcrItems.reduce((s, it) => s + (it.str ? it.str.trim().length : 0), 0);
+        const ocrChars = ocrItems.reduce((s, it) => s + (it.str ? it.str.trim().length : 0), 0);
+        if (ocrChars > preChars || preChars === 0) items = ocrItems;
+        else { items = preOcrItems; isScanned = false; }
         // Snapshot for PPTX scanned slide OR Word/empty-OCR fallback so a page is never blank
         if (opts.needScanSnapshot || (items.length === 0 && !ops.images.length)) {
           const bl = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.9));
@@ -1030,7 +1078,7 @@
       ftrRid = 'rId5';
       z.file('word/footer1.xml', hf.footer.xml);
       relsParts.push(`<Relationship Id="${ftrRid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>`);
-      overridesXml.push('<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats.org/wordprocessingml.footer+xml"/>');
+      overridesXml.push('<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>');
     }
 
     const buildSectPrXml = (pWpt, pHpt, opts = null) => {
@@ -1892,7 +1940,7 @@
             if (fillHex) cellOpts.fill = { color: hexNoHash(fillHex) };
             if (m.colSpan > 1) cellOpts.colspan = m.colSpan;
             if (m.rowSpan > 1) cellOpts.rowspan = m.rowSpan;
-            row.push({ text: txt, options: cellOpts });
+            row.push({ text: cleanXmlText(txt), options: cellOpts });
           }
           if (row.length) rowsData.push(row);
         }
@@ -1930,7 +1978,7 @@
               colParagraphs.forEach((pRuns, pi) => {
                 pRuns.forEach((r, ri) => {
                   richRuns.push({
-                    text: r.text,
+                    text: cleanXmlText(r.text),
                     options: {
                       fontSize: Math.max(5, r.fontSize),
                       fontFace: r.fontFamily,
@@ -1964,7 +2012,7 @@
               const pRuns = joinLineToRuns(ln.segs[0]);
               pRuns.forEach((r, ri) => {
                 richRuns.push({
-                  text: r.text,
+                  text: cleanXmlText(r.text),
                   options: {
                     fontSize: Math.max(5, r.fontSize),
                     fontFace: r.fontFamily,

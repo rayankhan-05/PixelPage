@@ -321,6 +321,7 @@
       if (!meta) return;
       const curObj = meta.obj;
       const curOpts = meta.opts || {};
+      if (typeof curOpts.shouldDeferToText === 'function' && curOpts.shouldDeferToText(e)) return;
       e.preventDefault();
       e.stopPropagation();
       if (curOpts.onSelect) curOpts.onSelect();

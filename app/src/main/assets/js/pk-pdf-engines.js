@@ -35,17 +35,18 @@
 
   async function openPdfJsDoc(bytes, opts = {}) {
     const data = copyBytes(bytes);
+    const _pjsBase = (typeof location !== 'undefined' && location.href) ? new URL('libs/pdfjs/', location.href).href : 'libs/pdfjs/';
     const params = {
       data,
       password: opts.password,
       stopAtErrors: !!opts.stopAtErrors,
       disableAutoFetch: true,
-      disableStream: true
+      disableStream: true,
+      cMapUrl: opts.cMapUrl || (_pjsBase + 'cmaps/'),
+      cMapPacked: true,
+      standardFontDataUrl: opts.standardFontDataUrl || (_pjsBase + 'standard_fonts/'),
+      wasmUrl: opts.wasmUrl || (_pjsBase + 'wasm/')
     };
-    if (opts.cMapUrl) {
-      params.cMapUrl = opts.cMapUrl;
-      params.cMapPacked = true;
-    }
     try {
       return await pdfjsLib.getDocument(params).promise;
     } catch (err) {

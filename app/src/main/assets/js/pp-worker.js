@@ -530,10 +530,15 @@ async function pdfRenderSliceJob(payload) {
   const lib = await ensurePdfJs();
   const { pdfBuf, pageNums, scale = 150 / 72, mime = 'image/jpeg', quality = 0.9 } = payload;
   const factory = new OffscreenCanvasFactory();
+  const _pjsWBase = new URL('../libs/pdfjs/', self.location.href).href;
   const loading = lib.getDocument({
     data: new Uint8Array(pdfBuf),
     disableWorker: true,
-    canvasFactory: factory
+    canvasFactory: factory,
+    cMapUrl: _pjsWBase + 'cmaps/',
+    cMapPacked: true,
+    standardFontDataUrl: _pjsWBase + 'standard_fonts/',
+    wasmUrl: _pjsWBase + 'wasm/'
   });
   const doc = await loading.promise;
   const out = [];
@@ -565,7 +570,15 @@ async function pdfRenderSliceJob(payload) {
 async function pdfTextSliceJob(payload) {
   const lib = await ensurePdfJs();
   const { pdfBuf, pageNums } = payload;
-  const loading = lib.getDocument({ data: new Uint8Array(pdfBuf), disableWorker: true });
+  const _pjsWBase = new URL('../libs/pdfjs/', self.location.href).href;
+  const loading = lib.getDocument({
+    data: new Uint8Array(pdfBuf),
+    disableWorker: true,
+    cMapUrl: _pjsWBase + 'cmaps/',
+    cMapPacked: true,
+    standardFontDataUrl: _pjsWBase + 'standard_fonts/',
+    wasmUrl: _pjsWBase + 'wasm/'
+  });
   const doc = await loading.promise;
   const out = [];
   try {

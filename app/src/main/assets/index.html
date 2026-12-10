@@ -3,7 +3,7 @@
 
 <head>
   <meta http-equiv="Content-Security-Policy"
-    content="default-src 'none'; script-src 'self' 'sha256-jobdz2dbyoUObAOqEtsd/s6mO+fVRD93aGNIcnmBCOc=' 'sha256-+Z4m3n+T7ZZJl/RxcoCQZB67/2CSOh0aO6iIiXlCE5Q=' 'sha256-01XScI5KMfvLYZB9TcSRk2huL5r1SIV43Npslt1Vuso=' data: 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob: data:; worker-src 'self' blob:; font-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src data: blob: 'self'">
+    content="default-src 'none'; script-src 'self' 'sha256-BSJFFkter22sLo60PYzqNnbPVa0GuQK6Hx/txjzJRoc=' 'sha256-6Pjv3spiU+zBjufrZot+n03Gr1N/aaGEjwCYJcuRzYk=' 'sha256-01XScI5KMfvLYZB9TcSRk2huL5r1SIV43Npslt1Vuso=' data: 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob: data:; worker-src 'self' blob:; font-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src data: blob: 'self'">
   <meta charset="utf-8">
   <meta name="viewport"
     content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -15,7 +15,7 @@
   <script src="libs/pdf-encrypt-lite.umd.js"></script>
   <script src="libs/fontkit.min.js"></script>
   <script
-    type="module">import "./libs/polyfill.mjs"; import *as P from "./libs/pdf.min.mjs"; P.GlobalWorkerOptions.workerSrc = "libs/pdf.worker.shim.mjs"; window.pdfjsLib = P;</script>
+    type="module">import "./libs/polyfill.mjs"; import *as P from "./libs/pdf.min.mjs"; P.GlobalWorkerOptions.workerSrc = "libs/pdf.worker.shim.mjs"; const _basePdfJs = new URL('./libs/pdfjs/', import.meta.url).href; const _pdfDflt = () => ({ cMapUrl: _basePdfJs + 'cmaps/', cMapPacked: true, standardFontDataUrl: _basePdfJs + 'standard_fonts/', wasmUrl: _basePdfJs + 'wasm/' }); window.pdfjsLib = new Proxy(P, { get(t, k) { if (k === 'getDocument') return (src) => { const dflt = _pdfDflt(); const o = (src && typeof src === 'object' && !(src instanceof Uint8Array || src instanceof ArrayBuffer)) ? Object.assign(dflt, src) : (typeof src === 'string' ? Object.assign(dflt, { url: src }) : Object.assign(dflt, { data: src })); return t.getDocument(o); }; return Reflect.get(t, k, t); } });</script>
   <style>
     @font-face {
       font-family: 'Carlito';
@@ -8404,8 +8404,54 @@ ${sg ? `<p class="mu" style="margin:4px 2px 8px">Draw a signature, tap the page 
     /* ===== PDF viewer (Drive-style) with Draw tools ===== */
     let PV = null;
     const pvTitle = () => esc(PV.file.name);
+    async function pvOpenNativeDoc(bytes) {
+      if (!(window.Android && typeof Android.pdfNativeBegin === 'function')) return null;
+      let tok = '';
+      try {
+        tok = Android.pdfNativeBegin();
+        if (!tok) return null;
+        const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        const CHUNK = 524288;
+        for (let off = 0; off < u8.length; off += CHUNK) {
+          const sl = u8.subarray(off, Math.min(u8.length, off + CHUNK));
+          let bin = '';
+          const SUB = 0x8000;
+          for (let j = 0; j < sl.length; j += SUB) {
+            bin += String.fromCharCode.apply(null, sl.subarray(j, Math.min(sl.length, j + SUB)));
+          }
+          if (!Android.pdfNativeChunk(tok, btoa(bin))) { Android.pdfNativeAbort(tok); return null; }
+        }
+        const res = JSON.parse(Android.pdfNativeOpen(tok) || '{}');
+        return res && res.ok && res.docId ? res.docId : null;
+      } catch {
+        try { if (tok) Android.pdfNativeAbort(tok); } catch {}
+        return null;
+      }
+    }
+    async function pvPaintNativePng(cv, url, signal) {
+      const resp = await fetch(url, { signal, cache: 'no-store' });
+      if (!resp.ok) throw new Error('Native render ' + resp.status);
+      const blob = await resp.blob();
+      if (signal && signal.aborted) throw new DOMException('RenderingCancelled', 'AbortError');
+      const bmp = await createImageBitmap(blob);
+      try {
+        if (signal && signal.aborted) throw new DOMException('RenderingCancelled', 'AbortError');
+        const ctx = cv.getContext('2d', { alpha: false });
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, cv.width, cv.height);
+          ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
+        }
+      } finally {
+        try { bmp.close && bmp.close(); } catch {}
+      }
+    }
     async function openViewer(file) {
-      const doc = await pdfjsLib.getDocument({ data: file.b.slice() }).promise; PV = { doc, file, n: doc.numPages, zoom: 1, ann: {}, annots: {}, highlights: {}, ocrWords: {}, pdfWordsCache: {}, hist: [], fut: [], draw: false, hide: false, tool: 'pen', tc: { pen: '#ff2d55', pencil: '#111111', brush: '#2f6bff', marker: '#ffd60a' }, ts: { ...DDEF }, opt: false, fab: false, menu: false, search: false, q: '', matches: [], mi: -1, tx: {}, dirty: false, cur: 1, viewMode: 'cont', fitMode: 'width', viewRot: 0, _tiles: new Map(), _tileTasks: new Set(), _tileGen: 0, _tileTm: 0, _tileRenderCount: 0, _tileLastMs: 0, _tilePeakCount: 0 }; PV.color = PV.tc.pen;
+      const [doc, nativeDocId] = await Promise.all([
+        pdfjsLib.getDocument({ data: file.b.slice() }).promise,
+        pvOpenNativeDoc(file.b).catch(() => null)
+      ]);
+      PV = { doc, _nativeDocId: nativeDocId || null, file, n: doc.numPages, zoom: 1, ann: {}, annots: {}, highlights: {}, ocrWords: {}, pdfWordsCache: {}, hist: [], fut: [], draw: false, hide: false, tool: 'pen', tc: { pen: '#ff2d55', pencil: '#111111', brush: '#2f6bff', marker: '#ffd60a' }, ts: { ...DDEF }, opt: false, fab: false, menu: false, search: false, q: '', matches: [], mi: -1, tx: {}, dirty: false, cur: 1, viewMode: 'cont', fitMode: 'width', viewRot: 0, _tiles: new Map(), _tileTasks: new Set(), _tileGen: 0, _tileTm: 0, _tileRenderCount: 0, _tileLastMs: 0, _tilePeakCount: 0 }; PV.color = PV.tc.pen;
       PV._scrollModel = window.ScrollModel ? new window.ScrollModel({ mode: 'center_or_max_area' }) : null;
       const d = document.createElement('div'); d.className = 'ovl vwr'; d.id = 'pv'; d.innerHTML = '<div class="vtop" id="vtop"></div><div class="cn" id="pvc" style="display:block;overflow:auto;padding:0"><div id="pvi"></div></div><div id="vfab"></div><div id="vmenu"></div><div id="vtools"></div><div id="vopt"></div>'; document.body.appendChild(d); vTop(); vFab();
       const box = $('#pvc'); pinchZoom(box, $('#pvi'), { min: 0.25, max: 8, canPanOne: () => !(window.PV && PV.draw), onChange: (Z) => { if (!PV) return; PV.zoom = Z.s; d.style.setProperty('--pp-badge-inv', (1 / Math.max(1, Math.min(2.6, Z.s || 1))).toFixed(3)); pvCacheMetrics(); pvScroll(); } });
@@ -8811,16 +8857,32 @@ ${sg ? `<p class="mu" style="margin:4px 2px 8px">Draw a signature, tap the page 
         tc.style.zIndex = String(scaleKey);
         const ctx = tc.getContext('2d', { alpha: false });
         if (ctx) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, tw, th); }
-        const tileVp = pg.getViewport({ scale: hiScale, rotation: rot, offsetX: -tx0, offsetY: -ty0 });
-        const rTask = pg.render({ canvasContext: ctx, viewport: tileVp, background: 'rgb(255,255,255)' });
-        P._tileTasks.add(rTask);
-        let cancelled = false;
-        try {
-          await rTask.promise;
-        } catch (e) {
-          cancelled = !!(e && /RenderingCancelled/i.test(String(e.name || e.message || '')));
-        } finally {
-          P._tileTasks.delete(rTask);
+        let renderedNative = false, cancelled = false;
+        if (P._nativeDocId) {
+          const ac = new AbortController();
+          const ntTask = { cancel: () => { try { ac.abort(); } catch {} } };
+          P._tileTasks.add(ntTask);
+          try {
+            const u = '/__pdfnative__/render?doc=' + encodeURIComponent(P._nativeDocId) + '&p=' + p + '&fw=' + fullW + '&fh=' + fullH + '&ox=' + tx0 + '&oy=' + ty0 + '&w=' + tw + '&h=' + th + '&rot=' + (P.viewRot || 0);
+            await pvPaintNativePng(tc, u, ac.signal);
+            renderedNative = true;
+          } catch (e) {
+            if (ac.signal.aborted || (e && (e.name === 'AbortError' || /RenderingCancelled/i.test(String(e.message || ''))))) cancelled = true;
+          } finally {
+            P._tileTasks.delete(ntTask);
+          }
+        }
+        if (!renderedNative && !cancelled) {
+          const tileVp = pg.getViewport({ scale: hiScale, rotation: rot, offsetX: -tx0, offsetY: -ty0 });
+          const rTask = pg.render({ canvasContext: ctx, viewport: tileVp, background: 'rgb(255,255,255)' });
+          P._tileTasks.add(rTask);
+          try {
+            await rTask.promise;
+          } catch (e) {
+            cancelled = !!(e && /RenderingCancelled/i.test(String(e.name || e.message || '')));
+          } finally {
+            P._tileTasks.delete(rTask);
+          }
         }
         if (cancelled || P !== PV || P._tileGen !== gen || !w.isConnected || (P.zoom || 1) <= PV_TILE_ZOOM_MIN) {
           try { tc.width = tc.height = 0; } catch {}
@@ -8857,7 +8919,7 @@ ${sg ? `<p class="mu" style="margin:4px 2px 8px">Draw a signature, tap the page 
       if (w._rend) return; w._rend = 1; w._rendInFlight = true;
       const rGen = (w._rGen = (w._rGen || 0) + 1);
       try {
-        const P = w._P || PV, p = +w.dataset.p, pg = await P.doc.getPage(p), rot = (pg.rotate || 0) + (P.viewRot || 0), b = pg.getViewport({ scale: 1, rotation: rot }), css = P.W / b.width, dpr = Math.min(devicePixelRatio || 1, 2.5), isWide = b.width > b.height * 1.15, minBaseW = isWide ? 1800 : 1200, desiredBaseW = Math.max(P.W * dpr, minBaseW), rs = Math.min(4.0, desiredBaseW / b.width, 3200 / Math.max(b.width, b.height)), vp = pg.getViewport({ scale: rs, rotation: rot }), vcss = pg.getViewport({ scale: css, rotation: rot }), c = document.createElement('canvas'); w._pg = pg; w._bVp = b; w._rot = rot; w._baseScale = rs; c.className = 'pv-base'; c.width = vp.width; c.height = vp.height; c.style.cssText = 'width:100%;height:100%;display:block'; try { await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise; } catch (e) { if (e && /RenderingCancelled/i.test(e.name || e.message || '')) return; throw e; } if (!w.isConnected || (w._P && w._P !== PV) || w._rGen !== rGen) { try { c.width = c.height = 0; } catch {} return; } c.dataset.rendered = '1'; c.dataset.evicted = '0'; w.querySelectorAll('canvas,.pvp-tiles,.pv-tx,.pv-lnk,.pp-skel').forEach(el => { if (el.tagName === 'CANVAS') try { el.width = el.height = 0; } catch {} el.remove(); }); if (!w.querySelector('.pp-pg-badge') && window.PP_UI && PP_UI.createPageBadge) w.appendChild(PP_UI.createPageBadge(p)); const nh = Math.round(P.W * b.height / b.width); if (Math.abs((parseFloat(w.style.height) || 0) - nh) > 1) { w.style.height = nh + 'px'; if (PV === P) { pvCacheMetrics(); if (P._scrub && P._scrub.syncMetrics) P._scrub.syncMetrics(); } } w.appendChild(c);
+        const P = w._P || PV, p = +w.dataset.p, pg = await P.doc.getPage(p), rot = (pg.rotate || 0) + (P.viewRot || 0), b = pg.getViewport({ scale: 1, rotation: rot }), css = P.W / b.width, dpr = Math.min(devicePixelRatio || 1, 2.5), isWide = b.width > b.height * 1.15, minBaseW = isWide ? 1800 : 1200, desiredBaseW = Math.max(P.W * dpr, minBaseW), rs = Math.min(4.0, desiredBaseW / b.width, 3200 / Math.max(b.width, b.height)), vp = pg.getViewport({ scale: rs, rotation: rot }), vcss = pg.getViewport({ scale: css, rotation: rot }), c = document.createElement('canvas'); w._pg = pg; w._bVp = b; w._rot = rot; w._baseScale = rs; c.className = 'pv-base'; c.width = Math.max(1, Math.round(vp.width)); c.height = Math.max(1, Math.round(vp.height)); c.style.cssText = 'width:100%;height:100%;display:block'; let baseOk = false; if (P._nativeDocId) { const ac = new AbortController(); try { const u = '/__pdfnative__/render?doc=' + encodeURIComponent(P._nativeDocId) + '&p=' + p + '&fw=' + c.width + '&fh=' + c.height + '&ox=0&oy=0&w=' + c.width + '&h=' + c.height + '&rot=' + (P.viewRot || 0); await pvPaintNativePng(c, u, ac.signal); baseOk = true; } catch (e) { if (ac.signal.aborted || (e && (e.name === 'AbortError' || /RenderingCancelled/i.test(String(e.message || ''))))) return; } } if (!baseOk) { try { await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise; } catch (e) { if (e && /RenderingCancelled/i.test(e.name || e.message || '')) return; throw e; } } if (!w.isConnected || (w._P && w._P !== PV) || w._rGen !== rGen) { try { c.width = c.height = 0; } catch {} return; } c.dataset.rendered = '1'; c.dataset.evicted = '0'; w.querySelectorAll('canvas,.pvp-tiles,.pv-tx,.pv-lnk,.pp-skel').forEach(el => { if (el.tagName === 'CANVAS') try { el.width = el.height = 0; } catch {} el.remove(); }); if (!w.querySelector('.pp-pg-badge') && window.PP_UI && PP_UI.createPageBadge) w.appendChild(PP_UI.createPageBadge(p)); const nh = Math.round(P.W * b.height / b.width); if (Math.abs((parseFloat(w.style.height) || 0) - nh) > 1) { w.style.height = nh + 'px'; if (PV === P) { pvCacheMetrics(); if (P._scrub && P._scrub.syncMetrics) P._scrub.syncMetrics(); } } w.appendChild(c);
         try { const tc = await pg.getTextContent(); const tl = document.createElement('div'); tl.className = 'pv-tx'; tl.style.pointerEvents = P.draw ? 'none' : 'auto'; const frag = document.createDocumentFragment(); for (const it of tc.items) { if (!it.str) continue; const tx = pdfjsLib.Util.transform(vcss.transform, it.transform); const fszPx = Math.max(6, Math.hypot(tx[2], tx[3])); const ang = Math.atan2(tx[1], tx[0]); const sp = document.createElement('span'); sp.textContent = it.str; sp.style.left = tx[4] + 'px'; sp.style.top = (tx[5] - fszPx * .85) + 'px'; sp.style.fontSize = fszPx + 'px'; if (Math.abs(ang) > 0.02) sp.style.transform = `rotate(${ang}rad)`; frag.appendChild(sp) } tl.appendChild(frag); w.appendChild(tl) } catch (e) { }
         try { const anns = await pg.getAnnotations(); for (const an of anns) { if (an.subtype !== 'Link' || (!an.url && !an.dest)) continue; const r = vcss.convertToViewportRectangle(an.rect); const lk = document.createElement('a'); lk.className = 'pv-lnk'; lk.href = '#'; lk.style.cssText = `left:${Math.min(r[0], r[2])}px;top:${Math.min(r[1], r[3])}px;width:${Math.max(8, Math.abs(r[2] - r[0]))}px;height:${Math.max(8, Math.abs(r[3] - r[1]))}px;pointer-events:${P.draw ? 'none' : 'auto'}`; lk.onclick = async ev => { ev.preventDefault(); if (an.dest) { try { const dest = typeof an.dest === 'string' ? await P.doc.getDestination(an.dest) : an.dest; if (dest && dest[0]) { const idx = await P.doc.getPageIndex(dest[0]); pvJumpTo(idx + 1) } } catch { } } else if (an.url) { sheet(`<h3>External Link</h3><p class="mu" style="margin-top:0;word-break:break-all">${esc(an.url)}</p><p class="mu" style="font-size:12px">Pixel Page blocks automatic external redirects for privacy.</p><button class="btn g" data-a="sheetx">Close</button>`) } }; w.appendChild(lk) } } catch (e) { }
         if (w._rGen !== rGen) return;
@@ -8935,6 +8997,7 @@ ${sg ? `<p class="mu" style="margin:4px 2px 8px">Draw a signature, tap the page 
         try { closedP._scrub && closedP._scrub.destroy(); } catch { }
         const d0 = $('#pv');
         if (d0) d0.querySelectorAll('canvas').forEach(cv => { try { cv.width = cv.height = 0; } catch {} });
+        try { closedP._nativeDocId && window.Android && Android.pdfNativeClose && Android.pdfNativeClose(closedP._nativeDocId); } catch { }
         try { closedP.doc && closedP.doc.cleanup && closedP.doc.cleanup(); } catch { }
         try { closedP.doc && closedP.doc.destroy && closedP.doc.destroy(); } catch { }
       }
@@ -12511,7 +12574,7 @@ async function tbRehydrate(t){const b=await tbGet('b'+t.id);if(!b){toast('Could 
  pvApply();if(window.TabStore){await TabStore.ensureRendered(t);TabStore.notify()}else tbChrome();tbSave()}
 function tbDestroyTabResources(t){
  if(!t)return;
- try{t.PV&&pvClearAllTiles(t.PV);t.PV&&t.PV.io&&t.PV.io.disconnect();t.el&&t.el.querySelectorAll('canvas').forEach(cv=>{try{cv.width=cv.height=0}catch{}});t.PV&&t.PV.doc&&t.PV.doc.cleanup&&t.PV.doc.cleanup();t.PV&&t.PV.doc&&t.PV.doc.destroy&&t.PV.doc.destroy()}catch{}
+ try{t.PV&&t.PV._nativeDocId&&window.Android&&Android.pdfNativeClose&&Android.pdfNativeClose(t.PV._nativeDocId);t.PV&&pvClearAllTiles(t.PV);t.PV&&t.PV.io&&t.PV.io.disconnect();t.el&&t.el.querySelectorAll('canvas').forEach(cv=>{try{cv.width=cv.height=0}catch{}});t.PV&&t.PV.doc&&t.PV.doc.cleanup&&t.PV.doc.cleanup();t.PV&&t.PV.doc&&t.PV.doc.destroy&&t.PV.doc.destroy()}catch{}
  tbDel('b'+t.id);t.el=null;t.PV=null;t.edSnap=null;t.docSnap=null;t.svgSnap=null;t.sh=null;
 }
 function tbFlushUndoSnap(){

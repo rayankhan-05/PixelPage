@@ -138,6 +138,7 @@ class MainActivity : AppCompatActivity() {
     private var histOutTmpFile: File? = null
     private var histOutTargetFile: File? = null
     private val bgPool = Executors.newCachedThreadPool()
+    private val pdfNative by lazy { PdfNativeManager(applicationContext) }
     private val offlineAi by lazy {
         OfflineTranslatorManager(applicationContext) { ev, code, ok, msg ->
             val state = when {
@@ -1136,6 +1137,22 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        @JavascriptInterface fun pdfNativeBegin(): String = pdfNative.beginWrite()
+
+        @JavascriptInterface fun pdfNativeChunk(token: String, b64: String): Boolean =
+            pdfNative.writeChunk(token, b64)
+
+        @JavascriptInterface fun pdfNativeOpen(token: String): String =
+            pdfNative.finishAndOpen(token)
+
+        @JavascriptInterface fun pdfNativeAbort(token: String) {
+            pdfNative.abortWrite(token)
+        }
+
+        @JavascriptInterface fun pdfNativeClose(docId: String) {
+            bgPool.execute { pdfNative.closeDoc(docId) }
+        }
+
         // ---- External Display Presentation Bridge for PowerPoint Projection ----
         @JavascriptInterface fun getExternalDisplayCount(): Int {
             return try {
@@ -1511,6 +1528,7 @@ class MainActivity : AppCompatActivity() {
                 shotCacheDir.listFiles()?.forEach { it.delete() }
                 compCacheDir.mkdirs()
                 compCacheDir.listFiles()?.forEach { it.delete() }
+                File(cacheDir, "pdf_view_native").deleteRecursively()
             } catch (_: Exception) {}
         }.start()
 
@@ -1574,13 +1592,28 @@ class MainActivity : AppCompatActivity() {
                             java.io.ByteArrayInputStream(byteArrayOf())
                         )
                     }
+                    if ((u.path ?: "") == "/__pdfnative__/render") {
+                        val png = pdfNative.renderPngFromUri(u)
+                        return if (png != null) {
+                            WebResourceResponse(
+                                "image/png",
+                                null,
+                                200,
+                                "OK",
+                                mapOf("Cache-Control" to "no-store"),
+                                java.io.ByteArrayInputStream(png)
+                            )
+                        } else {
+                            WebResourceResponse("text/plain", "utf-8", 404, "Not found", emptyMap(), java.io.ByteArrayInputStream(byteArrayOf()))
+                        }
+                    }
                     val r = loader.shouldInterceptRequest(u) ?: return null
                     val p = (u.path ?: "").lowercase(java.util.Locale.US)
-                    // ES modules, workers, WASM, traineddata, Bergamot NMT bins, and TTF fonts need explicit MIME types.
+                    // ES modules, workers, WASM, traineddata, Bergamot NMT bins, CMaps, PFB, and TTF fonts need explicit MIME types.
                     return when {
                         p.endsWith(".mjs") || p.endsWith(".js") -> WebResourceResponse("text/javascript", "utf-8", r.data)
                         p.endsWith(".wasm") -> WebResourceResponse("application/wasm", null, r.data)
-                        p.endsWith(".traineddata") || p.endsWith(".bin") || p.endsWith(".spm") ->
+                        p.endsWith(".traineddata") || p.endsWith(".bin") || p.endsWith(".spm") || p.endsWith(".bcmap") || p.endsWith(".pfb") ->
                             WebResourceResponse("application/octet-stream", null, r.data)
                         p.endsWith(".yml") || p.endsWith(".yaml") -> WebResourceResponse("text/plain", "utf-8", r.data)
                         p.endsWith(".ttf") -> WebResourceResponse("font/ttf", null, r.data)
@@ -1979,6 +2012,7 @@ class MainActivity : AppCompatActivity() {
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_UI_HIDDEN) {
             try { offlineAi.releaseIdleResources() } catch (_: Exception) {}
+        try { pdfNative.clearDiskCache() } catch (_: Exception) {}
             if (pageReady) {
                 try { web.evaluateJavascript("window.TabStore&&TabStore.onLifecycleHidden($level)", null) } catch (_: Exception) {}
             }
@@ -1990,6 +2024,7 @@ class MainActivity : AppCompatActivity() {
         try { nativeScanner?.destroy(); nativeScanner = null } catch (_: Exception) {}
         try { actScope.cancel() } catch (_: Exception) {}
         try { offlineAi.releaseIdleResources() } catch (_: Exception) {}
+        try { pdfNative.clearDiskCache() } catch (_: Exception) {}
         try { File(cacheDir, "out").deleteRecursively() } catch (_: Exception) {}
         IncomingIntentHelper.pruneOldIncoming(cacheDir, 300_000L)
         try { File(cacheDir, "scancache").deleteRecursively() } catch (_: Exception) {}

@@ -21,3 +21,7 @@ PixelPage/
 dist/
 RELEASE_NOTES.md
 shot_*.png
+test-corpus/sources/
+test-corpus/outputs/
+test-corpus/screenshots/
+test-corpus/manifests/
